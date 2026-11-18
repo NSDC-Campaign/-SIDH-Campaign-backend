@@ -1,0 +1,60 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "sidh-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--no-build",
+        "--launch-profile",
+        "http"
+      ],
+      "port": 5236
+    },
+    {
+      "name": "survey-harness",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "-y",
+        "http-server",
+        "C:\\Users\\Ankit\\AppData\\Local\\Temp\\claude\\D--Projects-SIDH-Communication-Platform-backend-SIDH-Api-SIDH-Api\\97e3dcab-0a80-42e6-a100-573a4454607f\\scratchpad\\harness",
+        "-p",
+        "4310",
+        "-c-1"
+      ],
+      "port": 4310
+    },
+    {
+      "name": "redesign-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--no-build",
+        "--project",
+        "C:/Users/Ankit/AppData/Local/Temp/claude/3866681fc2001cb6/b644a72b-0aa9-4030-8a79-64348f7c8d51/scratchpad/bc/SIDH_Api/SIDH_Api.csproj",
+        "--launch-profile",
+        "http",
+        "--urls",
+        "http://localhost:5236",
+        "--Cors:AllowedOrigins:0=http://localhost:4300"
+      ],
+      "port": 5236
+    },
+    {
+      "name": "analytics-spa",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "-y",
+        "http-server",
+        "C:/Users/Ankit/AppData/Local/Temp/claude/3866681fc2001cb6/b644a72b-0aa9-4030-8a79-64348f7c8d51/scratchpad/spa-test/browser",
+        "-p",
+        "4300",
+        "-c-1",
+        "-P",
+        "http://localhost:4300?"
+      ],
+      "port": 4300
+    }
+  ]
+}

@@ -1,0 +1,622 @@
+<!-- BODY-only form markup. Bootstrap 5 classes only. No script / no inline JS.
+     Dynamic behaviour is expressed with data-* attributes interpreted by Angular.
+
+     THE SURVEY INSTRUMENT of agreement clause 7 — all six modules in one form,
+     because a campaign points at exactly one FormId. Question text, order and
+     response coding are fixed by the clause: once the Client approves this script
+     nothing here may change except through the formal Change Request process.
+
+     ------------------------------------------------------------------------
+     STEPPED DISCLOSURE. Each module is a section carrying data-step="N". Only
+     step 1 is shown at first; answering a step reveals the next one. Sections
+     already answered STAY VISIBLE, so an agent on a call can look back and
+     correct an earlier answer without losing their place.
+
+     The rule the renderer implements is one sentence:
+
+         Answer a step, and the next step appears — unless the answer carries
+         data-end, in which case nothing further appears and Submit is enabled.
+
+     Note the rule is "answered", not "answered Yes". Three gates are not Yes/No:
+       Q3  a No does NOT stop anything — it reveals a text box and continues
+       Q4  five options, none of them Yes — it selects WHICH step 4 block shows
+       Q1 and Q2  the only two questions where No ends the interaction
+
+     A step counts as answered when every data-required control in it has a
+     value. Income bands and verbatim text are deliberately NOT required —
+     income is sensitive and forcing it costs completions — so they never block
+     progress. Controls revealed by data-show inside a step are never required,
+     or a hidden control could stall the step forever.
+
+     Submit appears only once the survey is finished or ended. Show a "Step N
+     of 5" indicator alongside it: when sections arrive one at a time people
+     cannot see how much is left, and clause 7 promises three minutes.
+
+     ------------------------------------------------------------------------
+     ATTRIBUTE VOCABULARY
+
+       data-step="N"        section container — the reveal order (1 to 5)
+       data-branch="#id"    on an option — reveals that step 4 block, hides the
+                            four named by its sibling options
+       data-end="Code"      on an option — ends the interaction and records Code
+                            as the disposition on FormResponse
+       data-show="#id"      existing: a reveal WITHIN a step, e.g. Q3's job-role
+                            box and the two "has your income increased" follow-ups
+       data-required        existing: also decides when a step is complete
+       data-dtmf="K"        the IVR keypress that maps to this option's value
+
+     Nothing is sent until Submit is pressed. Changing a data-end answer back
+     re-opens the form and discards the disposition — no submission has happened.
+
+     ------------------------------------------------------------------------
+     RESPONSE CODING ACROSS CHANNELS. Clause 7 makes identical response coding a
+     condition of acceptance, but IVR captures DTMF keypresses while this form
+     captures values. Every closed-response option therefore carries BOTH:
+     `value` is what gets stored, `data-dtmf` is the key the IVR prompt must map
+     to that same value. Keeping the pair in one place is what makes the four
+     channel scripts derivable from one instrument instead of maintained four
+     times over.
+
+     LOCALISATION. Translations are inline as data-i18n-<lang> (hi / mr / pa).
+     Only the visible text is swapped — `name` and option `value` stay stable, so
+     an answer recorded in Punjabi is the same stored value as one in English.
+     Clause 7 requires delivery in the candidate's stated language preference,
+     defaulting to Hindi/English where none is recorded.
+
+     TOKENS. data-tokens="true" marks an element whose {{Token}} placeholders are
+     substituted from the live SIDH lookup. {{CandidateName}}, {{TrainingPartner}}
+     and {{JobRole}} all resolve.
+
+     {{ProgrammeName}} does NOT — SIDH does not carry it and clause 7.2 does not
+     list it, so the Client has yet to say where the value comes from. Until they
+     do it is left in place ON PURPOSE, so the gap is visible in review rather
+     than silently papered over. The renderer must therefore leave an unresolved
+     token as its literal {{Name}} text; blanking it would make Q2 read as a
+     finished question with a hole in it, which is exactly what we do not want.
+
+     PENDING CLIENT APPROVAL. The five income bands in Modules 4A and 4B are
+     illustrative — clause 7 mandates "five pre-set bands" without naming them.
+     Both questions carry a visible "Sample bands" notice and neither is required,
+     so nothing blocks submission. Replace the values, and delete the notice, once
+     the Client approves the real bands in writing. -->
+
+<div class="row g-3">
+
+  <div class="col-12">
+    <h4 class="mb-1"
+        data-i18n-hi="प्रशिक्षण उपरांत परिणाम सर्वेक्षण"
+        data-i18n-mr="प्रशिक्षणोत्तर परिणाम सर्वेक्षण"
+        data-i18n-pa="ਸਿਖਲਾਈ ਤੋਂ ਬਾਅਦ ਨਤੀਜਾ ਸਰਵੇਖਣ">Post-Training Outcome Survey</h4>
+    <p class="text-muted mb-0"
+       data-i18n-hi="इसमें लगभग तीन मिनट लगेंगे। आपके उत्तर कौशल प्रशिक्षण कार्यक्रमों को बेहतर बनाने में मदद करते हैं।"
+       data-i18n-mr="यासाठी सुमारे तीन मिनिटे लागतील. तुमची उत्तरे कौशल्य प्रशिक्षण कार्यक्रम सुधारण्यास मदत करतात."
+       data-i18n-pa="ਇਸ ਵਿੱਚ ਲਗਭਗ ਤਿੰਨ ਮਿੰਟ ਲੱਗਣਗੇ। ਤੁਹਾਡੇ ਜਵਾਬ ਹੁਨਰ ਸਿਖਲਾਈ ਪ੍ਰੋਗਰਾਮਾਂ ਨੂੰ ਬਿਹਤਰ ਬਣਾਉਣ ਵਿੱਚ ਮਦਦ ਕਰਦੇ ਹਨ।">This takes about three minutes. Your answers help improve skill training programmes.</p>
+  </div>
+
+  <!-- ================= STEP 1 — Module 1: Identity Verification =================
+       Q1 text is character-identical to IdentityVerification.html on purpose: the
+       same question asked in two instruments must not drift apart. -->
+  <div class="col-12" id="module1" data-step="1">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 1 — पहचान सत्यापन"
+            data-i18n-mr="मॉड्यूल 1 — ओळख पडताळणी"
+            data-i18n-pa="ਮਾਡਿਊਲ 1 — ਪਛਾਣ ਦੀ ਪੁਸ਼ਟੀ">Module 1 — Identity Verification</h5>
+      </div>
+
+      <fieldset class="col-12">
+        <legend class="col-form-label pt-0 fw-semibold" data-tokens="true"
+                data-i18n-hi="क्या मैं {{CandidateName}} से बात कर रहा/रही हूँ?"
+                data-i18n-mr="मी {{CandidateName}} यांच्याशी बोलत आहे का?"
+                data-i18n-pa="ਕੀ ਮੈਂ {{CandidateName}} ਨਾਲ ਗੱਲ ਕਰ ਰਿਹਾ/ਰਹੀ ਹਾਂ?">Am I speaking with {{CandidateName}}?</legend>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="IsCandidate" id="isCandidateYes" value="Yes"
+                 data-required="true" data-dtmf="1" />
+          <label class="form-check-label" for="isCandidateYes"
+                 data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</label>
+        </div>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="IsCandidate" id="isCandidateNo" value="No"
+                 data-dtmf="2" data-end="WrongContact" />
+          <label class="form-check-label" for="isCandidateNo"
+                 data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</label>
+        </div>
+      </fieldset>
+    </div>
+  </div>
+
+  <!-- ================= STEP 2 — Module 2: Training Completion and Job-Role ================= -->
+  <div class="col-12" id="module2" data-step="2">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 2 — प्रशिक्षण पूर्णता और जॉब-रोल सत्यापन"
+            data-i18n-mr="मॉड्यूल 2 — प्रशिक्षण पूर्तता आणि जॉब-रोल पडताळणी"
+            data-i18n-pa="ਮਾਡਿਊਲ 2 — ਸਿਖਲਾਈ ਪੂਰਤੀ ਅਤੇ ਜੌਬ-ਰੋਲ ਪੁਸ਼ਟੀ">Module 2 — Training Completion and Job-Role Verification</h5>
+      </div>
+
+      <fieldset class="col-12">
+        <legend class="col-form-label pt-0 fw-semibold" data-tokens="true"
+                data-i18n-hi="क्या आपने {{TrainingPartner}} में {{ProgrammeName}} के अंतर्गत प्रशिक्षण पूरा किया है?"
+                data-i18n-mr="तुम्ही {{TrainingPartner}} येथे {{ProgrammeName}} अंतर्गत प्रशिक्षण पूर्ण केले आहे का?"
+                data-i18n-pa="ਕੀ ਤੁਸੀਂ {{TrainingPartner}} ਵਿੱਚ {{ProgrammeName}} ਅਧੀਨ ਸਿਖਲਾਈ ਪੂਰੀ ਕੀਤੀ ਹੈ?">Have you completed training under {{ProgrammeName}} at {{TrainingPartner}}?</legend>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingCompleted" id="trainingCompletedYes" value="Yes"
+                 data-required="true" data-dtmf="1" />
+          <label class="form-check-label" for="trainingCompletedYes"
+                 data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</label>
+        </div>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingCompleted" id="trainingCompletedNo" value="No"
+                 data-dtmf="2" data-end="TrainingNotConfirmed" />
+          <label class="form-check-label" for="trainingCompletedNo"
+                 data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</label>
+        </div>
+      </fieldset>
+
+      <fieldset class="col-12">
+        <legend class="col-form-label pt-0 fw-semibold" data-tokens="true"
+                data-i18n-hi="क्या आपने {{JobRole}} में प्रशिक्षण लिया?"
+                data-i18n-mr="तुम्ही {{JobRole}} मध्ये प्रशिक्षण घेतले का?"
+                data-i18n-pa="ਕੀ ਤੁਸੀਂ {{JobRole}} ਵਿੱਚ ਸਿਖਲਾਈ ਲਈ?">Did you undergo training in {{JobRole}}?</legend>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainedInJobRole" id="trainedInJobRoleYes" value="Yes"
+                 data-required="true" data-dtmf="1" />
+          <label class="form-check-label" for="trainedInJobRoleYes"
+                 data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</label>
+        </div>
+
+        <!-- Clause 7 Q3: a No does NOT end the interaction — it records the job role
+             the candidate states and carries on to Module 3.
+
+             data-branch, not data-show: data-show reveals on a TRUTHY value, and
+             "No" is falsy, so data-show here would reveal the box on Yes and hide
+             it on No — precisely backwards. data-branch matches this option. -->
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainedInJobRole" id="trainedInJobRoleNo" value="No"
+                 data-dtmf="2" data-branch="#statedJobRoleBlock" />
+          <label class="form-check-label" for="trainedInJobRoleNo"
+                 data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</label>
+        </div>
+      </fieldset>
+
+      <div class="col-md-6" id="statedJobRoleBlock">
+        <label class="form-label" for="statedJobRole"
+               data-i18n-hi="आपने किस जॉब रोल या ट्रेड में प्रशिक्षण लिया?"
+               data-i18n-mr="तुम्ही कोणत्या जॉब रोल किंवा ट्रेडमध्ये प्रशिक्षण घेतले?"
+               data-i18n-pa="ਤੁਸੀਂ ਕਿਸ ਜੌਬ ਰੋਲ ਜਾਂ ਟ੍ਰੇਡ ਵਿੱਚ ਸਿਖਲਾਈ ਲਈ?">Which job role or trade did you train in?</label>
+        <input type="text" class="form-control" id="statedJobRole" name="StatedJobRole" data-maxlength="120" />
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= STEP 3 — Module 3: Current Post-Training Status ================= -->
+  <div class="col-12" id="module3" data-step="3">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 3 — प्रशिक्षण के बाद वर्तमान स्थिति"
+            data-i18n-mr="मॉड्यूल 3 — प्रशिक्षणानंतरची सद्यस्थिती"
+            data-i18n-pa="ਮਾਡਿਊਲ 3 — ਸਿਖਲਾਈ ਤੋਂ ਬਾਅਦ ਮੌਜੂਦਾ ਸਥਿਤੀ">Module 3 — Current Post-Training Status</h5>
+      </div>
+
+      <fieldset class="col-12">
+        <legend class="col-form-label pt-0 fw-semibold"
+                data-i18n-hi="प्रशिक्षण पूरा करने के बाद आप वर्तमान में क्या कर रहे हैं?"
+                data-i18n-mr="प्रशिक्षण पूर्ण केल्यानंतर तुम्ही सध्या काय करत आहात?"
+                data-i18n-pa="ਸਿਖਲਾਈ ਪੂਰੀ ਕਰਨ ਤੋਂ ਬਾਅਦ ਤੁਸੀਂ ਇਸ ਵੇਲੇ ਕੀ ਕਰ ਰਹੇ ਹੋ?">What are you currently doing after completing your training?</legend>
+
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="CurrentStatus" id="statusWage" value="WageEmployment"
+                 data-required="true" data-dtmf="1" data-branch="#module4A" />
+          <label class="form-check-label" for="statusWage"
+                 data-i18n-hi="वेतन रोजगार" data-i18n-mr="वेतन रोजगार" data-i18n-pa="ਤਨਖਾਹ ਵਾਲੀ ਨੌਕਰੀ">Wage Employment</label>
+        </div>
+
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="CurrentStatus" id="statusSelf" value="SelfEmployment"
+                 data-dtmf="2" data-branch="#module4B" />
+          <label class="form-check-label" for="statusSelf"
+                 data-i18n-hi="स्वरोजगार" data-i18n-mr="स्वयंरोजगार" data-i18n-pa="ਸਵੈ-ਰੁਜ਼ਗਾਰ">Self-Employment</label>
+        </div>
+
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="CurrentStatus" id="statusNotEmployed" value="NotEmployed"
+                 data-dtmf="3" data-branch="#module4C" />
+          <label class="form-check-label" for="statusNotEmployed"
+                 data-i18n-hi="वर्तमान में कार्यरत नहीं" data-i18n-mr="सध्या नोकरी नाही" data-i18n-pa="ਇਸ ਵੇਲੇ ਰੁਜ਼ਗਾਰ ਨਹੀਂ">Not Currently Employed</label>
+        </div>
+
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="CurrentStatus" id="statusStudies" value="FurtherStudies"
+                 data-dtmf="4" data-branch="#module4D" />
+          <label class="form-check-label" for="statusStudies"
+                 data-i18n-hi="आगे की पढ़ाई / अतिरिक्त कौशल प्रशिक्षण"
+                 data-i18n-mr="पुढील शिक्षण / अतिरिक्त कौशल्य प्रशिक्षण"
+                 data-i18n-pa="ਅਗਲੀ ਪੜ੍ਹਾਈ / ਵਾਧੂ ਹੁਨਰ ਸਿਖਲਾਈ">Further Studies / Additional Skill Training</label>
+        </div>
+
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="CurrentStatus" id="statusInternship" value="Internship"
+                 data-dtmf="5" data-branch="#module4E" />
+          <label class="form-check-label" for="statusInternship"
+                 data-i18n-hi="इंटर्नशिप / अप्रेंटिसशिप"
+                 data-i18n-mr="इंटर्नशिप / शिकाऊ उमेदवारी"
+                 data-i18n-pa="ਇੰਟਰਨਸ਼ਿਪ / ਅਪ੍ਰੈਂਟਿਸਸ਼ਿਪ">Internship / Apprenticeship</label>
+        </div>
+      </fieldset>
+    </div>
+  </div>
+
+  <!-- ================= STEP 4 — Modules 4A to 4E: exactly one shows ================= -->
+
+  <!-- ---------- Module 4A — Wage Employment Follow-up ---------- -->
+  <div class="col-12" id="module4A" data-step="4">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 4A — वेतन रोजगार"
+            data-i18n-mr="मॉड्यूल 4A — वेतन रोजगार"
+            data-i18n-pa="ਮਾਡਿਊਲ 4A — ਤਨਖਾਹ ਵਾਲੀ ਨੌਕਰੀ">Module 4A — Wage Employment</h5>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="wageTrainingHelped"
+               data-i18n-hi="क्या प्रशिक्षण से आपको यह नौकरी पाने में मदद मिली?"
+               data-i18n-mr="प्रशिक्षणामुळे तुम्हाला ही नोकरी मिळण्यात मदत झाली का?"
+               data-i18n-pa="ਕੀ ਸਿਖਲਾਈ ਨੇ ਤੁਹਾਨੂੰ ਇਹ ਨੌਕਰੀ ਪ੍ਰਾਪਤ ਕਰਨ ਵਿੱਚ ਮਦਦ ਕੀਤੀ?">Did the training help you secure this job?</label>
+        <select class="form-select" id="wageTrainingHelped" name="WageTrainingHelped" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+          <option value="Partially" data-dtmf="3" data-i18n-hi="आंशिक रूप से" data-i18n-mr="अंशतः" data-i18n-pa="ਅੰਸ਼ਕ ਤੌਰ ਤੇ">Partially</option>
+        </select>
+      </div>
+
+      <!-- Clause 7 Module 4A: "recorded verbatim" — free text, never required. -->
+      <div class="col-md-6">
+        <label class="form-label" for="currentJobTitle"
+               data-i18n-hi="आप वर्तमान में किस रूप में कार्य कर रहे हैं?"
+               data-i18n-mr="तुम्ही सध्या कोणत्या पदावर काम करत आहात?"
+               data-i18n-pa="ਤੁਸੀਂ ਇਸ ਵੇਲੇ ਕਿਸ ਤੌਰ ਤੇ ਕੰਮ ਕਰ ਰਹੇ ਹੋ?">What are you currently working as?</label>
+        <input type="text" class="form-control" id="currentJobTitle" name="CurrentJobTitle" data-maxlength="120" />
+      </div>
+
+      <!-- Income is sensitive: asked, never required. -->
+      <div class="col-md-6">
+        <label class="form-label" for="wageIncomeBand"
+               data-i18n-hi="अनुमानित मासिक आय"
+               data-i18n-mr="अंदाजे मासिक उत्पन्न"
+               data-i18n-pa="ਅਨੁਮਾਨਿਤ ਮਾਸਿਕ ਆਮਦਨ">Approximate monthly income</label>
+        <select class="form-select" id="wageIncomeBand" name="WageIncomeBand">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Band1" data-dtmf="1" data-i18n-hi="₹5,000 तक" data-i18n-mr="₹5,000 पर्यंत" data-i18n-pa="₹5,000 ਤੱਕ">Up to ₹5,000</option>
+          <option value="Band2" data-dtmf="2" data-i18n-hi="₹5,001 – ₹10,000" data-i18n-mr="₹5,001 – ₹10,000" data-i18n-pa="₹5,001 – ₹10,000">₹5,001 – ₹10,000</option>
+          <option value="Band3" data-dtmf="3" data-i18n-hi="₹10,001 – ₹15,000" data-i18n-mr="₹10,001 – ₹15,000" data-i18n-pa="₹10,001 – ₹15,000">₹10,001 – ₹15,000</option>
+          <option value="Band4" data-dtmf="4" data-i18n-hi="₹15,001 – ₹25,000" data-i18n-mr="₹15,001 – ₹25,000" data-i18n-pa="₹15,001 – ₹25,000">₹15,001 – ₹25,000</option>
+          <option value="Band5" data-dtmf="5" data-i18n-hi="₹25,000 से अधिक" data-i18n-mr="₹25,000 पेक्षा जास्त" data-i18n-pa="₹25,000 ਤੋਂ ਵੱਧ">Above ₹25,000</option>
+        </select>
+        <div class="form-text text-warning-emphasis"
+             data-i18n-hi="नमूना श्रेणियाँ — क्लाइंट की स्वीकृति लंबित।"
+             data-i18n-mr="नमुना श्रेणी — क्लायंटची मान्यता प्रलंबित."
+             data-i18n-pa="ਨਮੂਨਾ ਸ਼੍ਰੇਣੀਆਂ — ਕਲਾਇੰਟ ਦੀ ਮਨਜ਼ੂਰੀ ਬਾਕੀ।">Sample bands — pending Client approval.</div>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="employedBeforeTraining"
+               data-i18n-hi="क्या आप प्रशिक्षण से पहले ही कार्यरत थे या कमा रहे थे?"
+               data-i18n-mr="प्रशिक्षणापूर्वी तुम्ही आधीच नोकरी करत होता किंवा कमावत होता का?"
+               data-i18n-pa="ਕੀ ਤੁਸੀਂ ਸਿਖਲਾਈ ਤੋਂ ਪਹਿਲਾਂ ਹੀ ਕੰਮ ਕਰ ਰਹੇ ਸੀ ਜਾਂ ਕਮਾ ਰਹੇ ਸੀ?">Were you already employed or earning before the training?</label>
+        <select class="form-select" id="employedBeforeTraining" name="EmployedBeforeTraining"
+                data-required="true" data-show="#wageIncomeIncreasedBlock">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+
+      <!-- Revealed inside the step when the answer above is Yes. Never required —
+           a hidden required control would stall the step forever. -->
+      <div class="col-md-6" id="wageIncomeIncreasedBlock">
+        <label class="form-label" for="wageIncomeIncreased"
+               data-i18n-hi="क्या प्रशिक्षण के बाद आपकी आय बढ़ी है?"
+               data-i18n-mr="प्रशिक्षणानंतर तुमचे उत्पन्न वाढले आहे का?"
+               data-i18n-pa="ਕੀ ਸਿਖਲਾਈ ਤੋਂ ਬਾਅਦ ਤੁਹਾਡੀ ਆਮਦਨ ਵਧੀ ਹੈ?">Has your income increased since the training?</label>
+        <select class="form-select" id="wageIncomeIncreased" name="WageIncomeIncreased">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+          <option value="Same" data-dtmf="3" data-i18n-hi="समान" data-i18n-mr="समान" data-i18n-pa="ਬਰਾਬਰ">Same</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="placementAssistance"
+               data-i18n-hi="क्या आपके प्रशिक्षण संस्थान ने प्लेसमेंट में सहायता की?"
+               data-i18n-mr="तुमच्या प्रशिक्षण संस्थेने प्लेसमेंटमध्ये मदत केली का?"
+               data-i18n-pa="ਕੀ ਤੁਹਾਡੀ ਸਿਖਲਾਈ ਸੰਸਥਾ ਨੇ ਪਲੇਸਮੈਂਟ ਵਿੱਚ ਮਦਦ ਕੀਤੀ?">Did your Training Institution facilitate or assist in placement?</label>
+        <select class="form-select" id="placementAssistance" name="PlacementAssistance" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="DirectlyPlaced" data-dtmf="1" data-i18n-hi="सीधे प्लेसमेंट किया" data-i18n-mr="थेट प्लेसमेंट केले" data-i18n-pa="ਸਿੱਧਾ ਪਲੇਸਮੈਂਟ ਕੀਤਾ">Directly placed</option>
+          <option value="PartiallyAssisted" data-dtmf="2" data-i18n-hi="आंशिक सहायता की" data-i18n-mr="अंशतः मदत केली" data-i18n-pa="ਅੰਸ਼ਕ ਮਦਦ ਕੀਤੀ">Partially assisted</option>
+          <option value="NoAssistance" data-dtmf="3" data-i18n-hi="कोई सहायता नहीं" data-i18n-mr="मदत केली नाही" data-i18n-pa="ਕੋਈ ਮਦਦ ਨਹੀਂ">No assistance</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="relocatedForJob"
+               data-i18n-hi="क्या आप इस रोज़गार के लिए दूसरे शहर या राज्य में गए?"
+               data-i18n-mr="या नोकरीसाठी तुम्ही दुसऱ्या शहरात किंवा राज्यात स्थलांतर केले का?"
+               data-i18n-pa="ਕੀ ਤੁਸੀਂ ਇਸ ਨੌਕਰੀ ਲਈ ਕਿਸੇ ਹੋਰ ਸ਼ਹਿਰ ਜਾਂ ਰਾਜ ਵਿੱਚ ਗਏ?">Did you relocate to another city or State for this employment?</label>
+        <select class="form-select" id="relocatedForJob" name="RelocatedForJob" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- Module 4B — Self-Employment Follow-up ---------- -->
+  <div class="col-12" id="module4B" data-step="4">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 4B — स्वरोजगार"
+            data-i18n-mr="मॉड्यूल 4B — स्वयंरोजगार"
+            data-i18n-pa="ਮਾਡਿਊਲ 4B — ਸਵੈ-ਰੁਜ਼ਗਾਰ">Module 4B — Self-Employment</h5>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="selfTrainingHelped"
+               data-i18n-hi="क्या प्रशिक्षण से आपको स्वरोजगार स्थापित करने में मदद मिली?"
+               data-i18n-mr="प्रशिक्षणामुळे तुम्हाला स्वयंरोजगार सुरू करण्यात मदत झाली का?"
+               data-i18n-pa="ਕੀ ਸਿਖਲਾਈ ਨੇ ਤੁਹਾਨੂੰ ਸਵੈ-ਰੁਜ਼ਗਾਰ ਸ਼ੁਰੂ ਕਰਨ ਵਿੱਚ ਮਦਦ ਕੀਤੀ?">Did the training help you establish your self-employment?</label>
+        <select class="form-select" id="selfTrainingHelped" name="SelfTrainingHelped" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="YesDirectly" data-dtmf="1" data-i18n-hi="हाँ, सीधे तौर पर" data-i18n-mr="होय, थेट" data-i18n-pa="ਹਾਂ, ਸਿੱਧਾ">Yes, directly</option>
+          <option value="Partially" data-dtmf="2" data-i18n-hi="आंशिक रूप से" data-i18n-mr="अंशतः" data-i18n-pa="ਅੰਸ਼ਕ ਤੌਰ ਤੇ">Partially</option>
+          <option value="No" data-dtmf="3" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="selfIncomeBand"
+               data-i18n-hi="अनुमानित मासिक आय"
+               data-i18n-mr="अंदाजे मासिक उत्पन्न"
+               data-i18n-pa="ਅਨੁਮਾਨਿਤ ਮਾਸਿਕ ਆਮਦਨ">Approximate monthly income</label>
+        <select class="form-select" id="selfIncomeBand" name="SelfIncomeBand">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Band1" data-dtmf="1" data-i18n-hi="₹5,000 तक" data-i18n-mr="₹5,000 पर्यंत" data-i18n-pa="₹5,000 ਤੱਕ">Up to ₹5,000</option>
+          <option value="Band2" data-dtmf="2" data-i18n-hi="₹5,001 – ₹10,000" data-i18n-mr="₹5,001 – ₹10,000" data-i18n-pa="₹5,001 – ₹10,000">₹5,001 – ₹10,000</option>
+          <option value="Band3" data-dtmf="3" data-i18n-hi="₹10,001 – ₹15,000" data-i18n-mr="₹10,001 – ₹15,000" data-i18n-pa="₹10,001 – ₹15,000">₹10,001 – ₹15,000</option>
+          <option value="Band4" data-dtmf="4" data-i18n-hi="₹15,001 – ₹25,000" data-i18n-mr="₹15,001 – ₹25,000" data-i18n-pa="₹15,001 – ₹25,000">₹15,001 – ₹25,000</option>
+          <option value="Band5" data-dtmf="5" data-i18n-hi="₹25,000 से अधिक" data-i18n-mr="₹25,000 पेक्षा जास्त" data-i18n-pa="₹25,000 ਤੋਂ ਵੱਧ">Above ₹25,000</option>
+        </select>
+        <div class="form-text text-warning-emphasis"
+             data-i18n-hi="नमूना श्रेणियाँ — क्लाइंट की स्वीकृति लंबित।"
+             data-i18n-mr="नमुना श्रेणी — क्लायंटची मान्यता प्रलंबित."
+             data-i18n-pa="ਨਮੂਨਾ ਸ਼੍ਰੇਣੀਆਂ — ਕਲਾਇੰਟ ਦੀ ਮਨਜ਼ੂਰੀ ਬਾਕੀ।">Sample bands — pending Client approval.</div>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="selfEmployedBeforeTraining"
+               data-i18n-hi="क्या आप प्रशिक्षण से पहले ही स्वरोजगार में थे या कमा रहे थे?"
+               data-i18n-mr="प्रशिक्षणापूर्वी तुम्ही आधीच स्वयंरोजगारात होता किंवा कमावत होता का?"
+               data-i18n-pa="ਕੀ ਤੁਸੀਂ ਸਿਖਲਾਈ ਤੋਂ ਪਹਿਲਾਂ ਹੀ ਸਵੈ-ਰੁਜ਼ਗਾਰ ਵਿੱਚ ਸੀ ਜਾਂ ਕਮਾ ਰਹੇ ਸੀ?">Were you already self-employed or earning before the training?</label>
+        <select class="form-select" id="selfEmployedBeforeTraining" name="SelfEmployedBeforeTraining"
+                data-required="true" data-show="#selfIncomeIncreasedBlock">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+
+      <!-- Revealed inside the step when the answer above is Yes. Never required. -->
+      <div class="col-md-6" id="selfIncomeIncreasedBlock">
+        <label class="form-label" for="selfIncomeIncreased"
+               data-i18n-hi="क्या प्रशिक्षण के बाद आपकी आय बढ़ी है?"
+               data-i18n-mr="प्रशिक्षणानंतर तुमचे उत्पन्न वाढले आहे का?"
+               data-i18n-pa="ਕੀ ਸਿਖਲਾਈ ਤੋਂ ਬਾਅਦ ਤੁਹਾਡੀ ਆਮਦਨ ਵਧੀ ਹੈ?">Has your income increased since the training?</label>
+        <select class="form-select" id="selfIncomeIncreased" name="SelfIncomeIncreased">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+          <option value="Same" data-dtmf="3" data-i18n-hi="समान" data-i18n-mr="समान" data-i18n-pa="ਬਰਾਬਰ">Same</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="institutionAssistedEnterprise"
+               data-i18n-hi="क्या आपके प्रशिक्षण संस्थान ने आपका उद्यम स्थापित करने या उसे सहयोग देने में मदद की?"
+               data-i18n-mr="तुमच्या प्रशिक्षण संस्थेने तुमचा व्यवसाय उभारण्यात किंवा त्याला पाठिंबा देण्यात मदत केली का?"
+               data-i18n-pa="ਕੀ ਤੁਹਾਡੀ ਸਿਖਲਾਈ ਸੰਸਥਾ ਨੇ ਤੁਹਾਡਾ ਉੱਦਮ ਸ਼ੁਰੂ ਕਰਨ ਜਾਂ ਸਹਾਇਤਾ ਕਰਨ ਵਿੱਚ ਮਦਦ ਕੀਤੀ?">Did your Training Institution assist in setting up or supporting your enterprise?</label>
+        <select class="form-select" id="institutionAssistedEnterprise" name="InstitutionAssistedEnterprise" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- Module 4C — Not Currently Employed Follow-up ---------- -->
+  <div class="col-12" id="module4C" data-step="4">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 4C — वर्तमान में कार्यरत नहीं"
+            data-i18n-mr="मॉड्यूल 4C — सध्या नोकरी नाही"
+            data-i18n-pa="ਮਾਡਿਊਲ 4C — ਇਸ ਵੇਲੇ ਰੁਜ਼ਗਾਰ ਨਹੀਂ">Module 4C — Not Currently Employed</h5>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="activelySeeking"
+               data-i18n-hi="क्या आप सक्रिय रूप से रोज़गार की तलाश कर रहे हैं?"
+               data-i18n-mr="तुम्ही सक्रियपणे नोकरी शोधत आहात का?"
+               data-i18n-pa="ਕੀ ਤੁਸੀਂ ਸਰਗਰਮੀ ਨਾਲ ਨੌਕਰੀ ਲੱਭ ਰਹੇ ਹੋ?">Are you actively seeking employment?</label>
+        <select class="form-select" id="activelySeeking" name="ActivelySeekingEmployment" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="supportNeeded"
+               data-i18n-hi="किस प्रकार की सहायता से आपको रोज़गार पाने में मदद मिलेगी?"
+               data-i18n-mr="कोणत्या प्रकारच्या मदतीमुळे तुम्हाला नोकरी मिळण्यास मदत होईल?"
+               data-i18n-pa="ਕਿਸ ਤਰ੍ਹਾਂ ਦੀ ਮਦਦ ਨਾਲ ਤੁਹਾਨੂੰ ਨੌਕਰੀ ਮਿਲਣ ਵਿੱਚ ਸਹਾਇਤਾ ਹੋਵੇਗੀ?">What kind of support would help you find employment?</label>
+        <select class="form-select" id="supportNeeded" name="SupportNeeded" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="PlacementLinkage" data-dtmf="1" data-i18n-hi="नौकरी प्लेसमेंट सहायता" data-i18n-mr="नोकरी प्लेसमेंट जोडणी" data-i18n-pa="ਨੌਕਰੀ ਪਲੇਸਮੈਂਟ ਲਿੰਕੇਜ">Job placement linkage</option>
+          <option value="FurtherTraining" data-dtmf="2" data-i18n-hi="आगे का प्रशिक्षण" data-i18n-mr="पुढील प्रशिक्षण" data-i18n-pa="ਹੋਰ ਸਿਖਲਾਈ">Further training</option>
+          <option value="CareerGuidance" data-dtmf="3" data-i18n-hi="कैरियर मार्गदर्शन" data-i18n-mr="करिअर मार्गदर्शन" data-i18n-pa="ਕਰੀਅਰ ਮਾਰਗਦਰਸ਼ਨ">Career guidance</option>
+          <option value="NoSupportNeeded" data-dtmf="4" data-i18n-hi="किसी सहायता की आवश्यकता नहीं" data-i18n-mr="मदतीची गरज नाही" data-i18n-pa="ਕਿਸੇ ਮਦਦ ਦੀ ਲੋੜ ਨਹੀਂ">No support needed</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="institutionAssistedJobSearch"
+               data-i18n-hi="क्या आपके प्रशिक्षण संस्थान ने प्लेसमेंट या नौकरी खोजने में सहायता की?"
+               data-i18n-mr="तुमच्या प्रशिक्षण संस्थेने प्लेसमेंट किंवा नोकरी शोधण्यात मदत केली का?"
+               data-i18n-pa="ਕੀ ਤੁਹਾਡੀ ਸਿਖਲਾਈ ਸੰਸਥਾ ਨੇ ਪਲੇਸਮੈਂਟ ਜਾਂ ਨੌਕਰੀ ਲੱਭਣ ਵਿੱਚ ਮਦਦ ਕੀਤੀ?">Did your Training Institution assist with placement or job-search support?</label>
+        <select class="form-select" id="institutionAssistedJobSearch" name="InstitutionAssistedJobSearch" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- Module 4D — Further Studies / Upskilling Follow-up ---------- -->
+  <div class="col-12" id="module4D" data-step="4">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 4D — आगे की पढ़ाई / अपस्किलिंग"
+            data-i18n-mr="मॉड्यूल 4D — पुढील शिक्षण / अपस्किलिंग"
+            data-i18n-pa="ਮਾਡਿਊਲ 4D — ਅਗਲੀ ਪੜ੍ਹਾਈ / ਅਪਸਕਿਲਿੰਗ">Module 4D — Further Studies / Upskilling</h5>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="courseRelatedToTrade"
+               data-i18n-hi="क्या आपका वर्तमान कोर्स आपके प्रशिक्षण की ट्रेड से संबंधित है?"
+               data-i18n-mr="तुमचा सध्याचा अभ्यासक्रम तुमच्या प्रशिक्षणाच्या ट्रेडशी संबंधित आहे का?"
+               data-i18n-pa="ਕੀ ਤੁਹਾਡਾ ਮੌਜੂਦਾ ਕੋਰਸ ਤੁਹਾਡੀ ਸਿਖਲਾਈ ਦੇ ਟ੍ਰੇਡ ਨਾਲ ਸਬੰਧਤ ਹੈ?">Is your current course related to your trade of training?</label>
+        <select class="form-select" id="courseRelatedToTrade" name="CourseRelatedToTrade" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="planToSeekEmployment"
+               data-i18n-hi="क्या आप वर्तमान पढ़ाई पूरी करने के बाद रोज़गार तलाशने की योजना बना रहे हैं?"
+               data-i18n-mr="सध्याचे शिक्षण पूर्ण केल्यानंतर तुम्ही नोकरी शोधण्याची योजना आखत आहात का?"
+               data-i18n-pa="ਕੀ ਤੁਸੀਂ ਮੌਜੂਦਾ ਪੜ੍ਹਾਈ ਪੂਰੀ ਕਰਨ ਤੋਂ ਬਾਅਦ ਨੌਕਰੀ ਲੱਭਣ ਦੀ ਯੋਜਨਾ ਬਣਾ ਰਹੇ ਹੋ?">Do you plan to seek employment after completing your current studies?</label>
+        <select class="form-select" id="planToSeekEmployment" name="PlanToSeekEmployment" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- Module 4E — Internship / Apprenticeship Follow-up ---------- -->
+  <div class="col-12" id="module4E" data-step="4">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 4E — इंटर्नशिप / अप्रेंटिसशिप"
+            data-i18n-mr="मॉड्यूल 4E — इंटर्नशिप / शिकाऊ उमेदवारी"
+            data-i18n-pa="ਮਾਡਿਊਲ 4E — ਇੰਟਰਨਸ਼ਿਪ / ਅਪ੍ਰੈਂਟਿਸਸ਼ਿਪ">Module 4E — Internship / Apprenticeship</h5>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label" for="internshipSameSector"
+               data-i18n-hi="क्या आपकी इंटर्नशिप या अप्रेंटिसशिप आपके प्रशिक्षण के समान क्षेत्र में है?"
+               data-i18n-mr="तुमची इंटर्नशिप किंवा शिकाऊ उमेदवारी तुमच्या प्रशिक्षणाच्या त्याच क्षेत्रात आहे का?"
+               data-i18n-pa="ਕੀ ਤੁਹਾਡੀ ਇੰਟਰਨਸ਼ਿਪ ਜਾਂ ਅਪ੍ਰੈਂਟਿਸਸ਼ਿਪ ਤੁਹਾਡੀ ਸਿਖਲਾਈ ਵਾਲੇ ਹੀ ਖੇਤਰ ਵਿੱਚ ਹੈ?">Is your internship or apprenticeship in the same sector as your training?</label>
+        <select class="form-select" id="internshipSameSector" name="InternshipSameSector" data-required="true">
+          <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+          <option value="Yes" data-dtmf="1" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+          <option value="No" data-dtmf="2" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= STEP 5 — Modules 5 & 6: Training Effectiveness (all candidates) ================= -->
+  <div class="col-12" id="module56" data-step="5">
+    <div class="row g-3">
+      <div class="col-12">
+        <h5 class="mb-0 fw-semibold"
+            data-i18n-hi="मॉड्यूल 5 और 6 — प्रशिक्षण प्रभावशीलता"
+            data-i18n-mr="मॉड्यूल 5 आणि 6 — प्रशिक्षण परिणामकारकता"
+            data-i18n-pa="ਮਾਡਿਊਲ 5 ਅਤੇ 6 — ਸਿਖਲਾਈ ਦੀ ਪ੍ਰਭਾਵਸ਼ੀਲਤਾ">Modules 5 &amp; 6 — Training Effectiveness</h5>
+      </div>
+
+      <fieldset class="col-12">
+        <legend class="col-form-label pt-0 fw-semibold"
+                data-i18n-hi="आप प्रशिक्षण की गुणवत्ता से कितने संतुष्ट हैं?"
+                data-i18n-mr="तुम्ही प्रशिक्षणाच्या गुणवत्तेबद्दल किती समाधानी आहात?"
+                data-i18n-pa="ਤੁਸੀਂ ਸਿਖਲਾਈ ਦੀ ਗੁਣਵੱਤਾ ਤੋਂ ਕਿੰਨੇ ਸੰਤੁਸ਼ਟ ਹੋ?">How satisfied are you with the quality of the training?</legend>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingSatisfaction" id="satisfaction1" value="1"
+                 data-required="true" data-dtmf="1" />
+          <label class="form-check-label" for="satisfaction1"
+                 data-i18n-hi="1 — संतुष्ट नहीं" data-i18n-mr="1 — समाधानी नाही" data-i18n-pa="1 — ਸੰਤੁਸ਼ਟ ਨਹੀਂ">1 — Not satisfied</label>
+        </div>
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingSatisfaction" id="satisfaction2" value="2" data-dtmf="2" />
+          <label class="form-check-label" for="satisfaction2">2</label>
+        </div>
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingSatisfaction" id="satisfaction3" value="3" data-dtmf="3" />
+          <label class="form-check-label" for="satisfaction3">3</label>
+        </div>
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingSatisfaction" id="satisfaction4" value="4" data-dtmf="4" />
+          <label class="form-check-label" for="satisfaction4">4</label>
+        </div>
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="TrainingSatisfaction" id="satisfaction5" value="5" data-dtmf="5" />
+          <label class="form-check-label" for="satisfaction5"
+                 data-i18n-hi="5 — बहुत संतुष्ट" data-i18n-mr="5 — खूप समाधानी" data-i18n-pa="5 — ਬਹੁਤ ਸੰਤੁਸ਼ਟ">5 — Very satisfied</label>
+        </div>
+      </fieldset>
+
+      <fieldset class="col-12">
+        <legend class="col-form-label pt-0 fw-semibold"
+                data-i18n-hi="क्या आप इस प्रशिक्षण कार्यक्रम की दूसरों को सिफारिश करेंगे?"
+                data-i18n-mr="तुम्ही हा प्रशिक्षण कार्यक्रम इतरांना सुचवाल का?"
+                data-i18n-pa="ਕੀ ਤੁਸੀਂ ਇਹ ਸਿਖਲਾਈ ਪ੍ਰੋਗਰਾਮ ਹੋਰਾਂ ਨੂੰ ਸਿਫ਼ਾਰਸ਼ ਕਰੋਗੇ?">Would you recommend this training programme to others?</legend>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="WouldRecommend" id="recommendYes" value="Yes"
+                 data-required="true" data-dtmf="1" />
+          <label class="form-check-label" for="recommendYes"
+                 data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</label>
+        </div>
+
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="WouldRecommend" id="recommendNo" value="No" data-dtmf="2" />
+          <label class="form-check-label" for="recommendNo"
+                 data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</label>
+        </div>
+      </fieldset>
+    </div>
+  </div>
+
+</div>

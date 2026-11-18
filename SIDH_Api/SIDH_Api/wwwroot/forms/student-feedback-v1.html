@@ -1,0 +1,62 @@
+<!-- BODY-only form markup. Bootstrap 5 classes only. No script / no inline JS.
+     Dynamic behaviour is expressed with data-* attributes interpreted by Angular. -->
+<div class="row g-3">
+  <div class="col-md-6">
+    <label class="form-label" for="candidateName">Full name</label>
+    <input type="text" class="form-control" id="candidateName" name="CandidateName"
+           data-required="true" data-maxlength="80" />
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="email">Email</label>
+    <input type="email" class="form-control" id="email" name="Email"
+           data-pattern="^[^@\s]+@[^@\s]+\.[^@\s]+$" />
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="gender">Gender</label>
+    <select class="form-select" id="gender" name="Gender">
+      <option value="">Select…</option>
+      <option>Male</option>
+      <option>Female</option>
+      <option>Other</option>
+    </select>
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="interested">Interested in placement?</label>
+    <select class="form-select" id="interested" name="Interested" data-show="#remarksBlock">
+      <option value="">Select…</option>
+      <option>Yes</option>
+      <option>No</option>
+    </select>
+  </div>
+
+  <div class="col-12" id="remarksBlock">
+    <label class="form-label" for="remarks">Remarks</label>
+    <textarea class="form-control" id="remarks" name="Remarks" rows="3" data-maxlength="500"></textarea>
+  </div>
+
+  <fieldset class="col-12">
+    <legend class="col-form-label pt-0">Overall rating</legend>
+    <div class="form-check form-check-inline">
+      <input class="form-check-input" type="radio" name="Rating" id="ratingExcellent" value="Excellent" data-required="true" />
+      <label class="form-check-label" for="ratingExcellent">Excellent</label>
+    </div>
+    <div class="form-check form-check-inline">
+      <input class="form-check-input" type="radio" name="Rating" id="ratingGood" value="Good" />
+      <label class="form-check-label" for="ratingGood">Good</label>
+    </div>
+    <div class="form-check form-check-inline">
+      <input class="form-check-input" type="radio" name="Rating" id="ratingAverage" value="Average" />
+      <label class="form-check-label" for="ratingAverage">Average</label>
+    </div>
+  </fieldset>
+
+  <hr class="mt-2" />
+
+  <div class="col-12 form-check">
+    <input class="form-check-input" type="checkbox" id="consent" name="Consent" value="Yes" data-required="true" />
+    <label class="form-check-label" for="consent">I consent to being contacted about placement opportunities.</label>
+  </div>
+</div>

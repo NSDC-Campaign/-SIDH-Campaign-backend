@@ -1,0 +1,6 @@
+@SIDH_Api_HostAddress = http://localhost:5236
+
+GET {{SIDH_Api_HostAddress}}/
+Accept: application/json
+
+###

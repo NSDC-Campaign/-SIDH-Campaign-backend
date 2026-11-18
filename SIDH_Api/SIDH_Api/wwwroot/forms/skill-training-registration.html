@@ -1,0 +1,115 @@
+<!-- BODY-only form markup. Bootstrap 5 classes only. No script / no inline JS.
+     Dynamic behaviour is expressed with data-* attributes interpreted by Angular.
+     Localisation: add translations inline with data-i18n-<lang> on labels/options
+     (e.g. data-i18n-hi). Only the visible text is swapped — `name` and option
+     `value` stay stable so submitted data is identical in every language.
+     Prefill: CandidateName and State are filled automatically from SIDH. -->
+<div class="row g-3">
+  <div class="col-12">
+    <h4 class="mb-1"
+        data-i18n-hi="कौशल प्रशिक्षण पंजीकरण फ़ॉर्म"
+        data-i18n-mr="कौशल्य प्रशिक्षण नोंदणी फॉर्म"
+        data-i18n-pa="ਹੁਨਰ ਸਿਖਲਾਈ ਰਜਿਸਟ੍ਰੇਸ਼ਨ ਫਾਰਮ">Skill Training Registration Form</h4>
+    <p class="text-muted mb-0"
+       data-i18n-hi="यह फ़ॉर्म SIDH की कौशल प्रशिक्षण पहल का हिस्सा है, जो उम्मीदवारों को उनकी योग्यता, रुचि और स्थान की प्राथमिकता के आधार पर सही व्यावसायिक कोर्स खोजने में मदद करता है। कृपया सही जानकारी भरें ताकि हमारी टीम आपको उपयुक्त प्रशिक्षण और प्लेसमेंट के अवसरों की ओर मार्गदर्शन कर सके।"
+       data-i18n-mr="हा फॉर्म SIDH च्या कौशल्य प्रशिक्षण उपक्रमाचा भाग आहे, जो उमेदवारांना त्यांच्या पात्रता, आवड आणि स्थान प्राधान्यानुसार योग्य व्यावसायिक अभ्यासक्रम शोधण्यात मदत करतो. कृपया अचूक माहिती भरा जेणेकरून आमची टीम तुम्हाला योग्य प्रशिक्षण आणि प्लेसमेंट संधींकडे मार्गदर्शन करू शकेल."
+       data-i18n-pa="ਇਹ ਫਾਰਮ SIDH ਦੀ ਹੁਨਰ ਸਿਖਲਾਈ ਪਹਿਲਕਦਮੀ ਦਾ ਹਿੱਸਾ ਹੈ, ਜੋ ਉਮੀਦਵਾਰਾਂ ਨੂੰ ਉਹਨਾਂ ਦੀ ਯੋਗਤਾ, ਦਿਲਚਸਪੀ ਅਤੇ ਸਥਾਨ ਦੀ ਤਰਜੀਹ ਦੇ ਆਧਾਰ 'ਤੇ ਸਹੀ ਵੋਕੇਸ਼ਨਲ ਕੋਰਸ ਲੱਭਣ ਵਿੱਚ ਮਦਦ ਕਰਦੀ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਸਹੀ ਜਾਣਕਾਰੀ ਭਰੋ ਤਾਂ ਜੋ ਸਾਡੀ ਟੀਮ ਤੁਹਾਨੂੰ ਢੁਕਵੀਂ ਸਿਖਲਾਈ ਅਤੇ ਪਲੇਸਮੈਂਟ ਮੌਕਿਆਂ ਵੱਲ ਸੇਧ ਦੇ ਸਕੇ।">This form is part of SIDH's skill training initiative to help candidates find the right vocational course based on their qualification, interests, and location preference. Please fill in accurate details so our team can guide you toward suitable training and placement opportunities.</p>
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="candidateName"
+           data-i18n-hi="पूरा नाम" data-i18n-mr="पूर्ण नाव" data-i18n-pa="ਪੂਰਾ ਨਾਮ">Full name</label>
+    <input type="text" class="form-control" id="candidateName" name="CandidateName"
+           data-required="true" data-maxlength="80" />
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="state"
+           data-i18n-hi="राज्य" data-i18n-mr="राज्य" data-i18n-pa="ਰਾਜ">State</label>
+    <input type="text" class="form-control" id="state" name="State" data-readonly="true" />
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="qualification"
+           data-i18n-hi="उच्चतम योग्यता" data-i18n-mr="सर्वोच्च पात्रता" data-i18n-pa="ਉੱਚਤਮ ਯੋਗਤਾ">Highest qualification</label>
+    <select class="form-select" id="qualification" name="Qualification" data-required="true">
+      <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+      <option value="Below10th" data-i18n-hi="10वीं से कम" data-i18n-mr="10वी पेक्षा कमी" data-i18n-pa="10ਵੀਂ ਤੋਂ ਘੱਟ">Below 10th</option>
+      <option value="10th" data-i18n-hi="10वीं पास" data-i18n-mr="10वी उत्तीर्ण" data-i18n-pa="10ਵੀਂ ਪਾਸ">10th pass</option>
+      <option value="12th" data-i18n-hi="12वीं पास" data-i18n-mr="12वी उत्तीर्ण" data-i18n-pa="12ਵੀਂ ਪਾਸ">12th pass</option>
+      <option value="Graduate" data-i18n-hi="स्नातक" data-i18n-mr="पदवीधर" data-i18n-pa="ਗ੍ਰੈਜੂਏਟ">Graduate</option>
+      <option value="PostGraduate" data-i18n-hi="स्नातकोत्तर" data-i18n-mr="पदव्युत्तर" data-i18n-pa="ਪੋਸਟ ਗ੍ਰੈਜੂਏਟ">Post-graduate</option>
+    </select>
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="trade"
+           data-i18n-hi="पसंदीदा ट्रेड / कोर्स" data-i18n-mr="पसंतीचा ट्रेड / अभ्यासक्रम" data-i18n-pa="ਪਸੰਦੀਦਾ ਟਰੇਡ / ਕੋਰਸ">Preferred trade / course</label>
+    <select class="form-select" id="trade" name="PreferredTrade" data-required="true">
+      <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+      <option value="Electrician" data-i18n-hi="इलेक्ट्रीशियन" data-i18n-mr="इलेक्ट्रिशियन" data-i18n-pa="ਇਲੈਕਟ੍ਰੀਸ਼ੀਅਨ">Electrician</option>
+      <option value="Plumbing" data-i18n-hi="प्लंबिंग" data-i18n-mr="प्लंबिंग" data-i18n-pa="ਪਲੰਬਿੰਗ">Plumbing</option>
+      <option value="Tailoring" data-i18n-hi="सिलाई" data-i18n-mr="शिवणकाम" data-i18n-pa="ਸਿਲਾਈ">Tailoring</option>
+      <option value="ComputerBasics" data-i18n-hi="कंप्यूटर बेसिक्स" data-i18n-mr="संगणक मूलभूत" data-i18n-pa="ਕੰਪਿਊਟਰ ਬੇਸਿਕਸ">Computer basics</option>
+      <option value="Healthcare" data-i18n-hi="स्वास्थ्य सेवा सहायक" data-i18n-mr="आरोग्यसेवा सहाय्यक" data-i18n-pa="ਸਿਹਤ ਸੰਭਾਲ ਸਹਾਇਕ">Healthcare assistant</option>
+      <option value="Automotive" data-i18n-hi="ऑटोमोटिव मरम्मत" data-i18n-mr="ऑटोमोटिव्ह दुरुस्ती" data-i18n-pa="ਆਟੋਮੋਟਿਵ ਮੁਰੰਮਤ">Automotive repair</option>
+    </select>
+  </div>
+
+  <fieldset class="col-md-6">
+    <legend class="col-form-label pt-0"
+            data-i18n-hi="प्रशिक्षण का तरीका" data-i18n-mr="प्रशिक्षण पद्धत" data-i18n-pa="ਸਿਖਲਾਈ ਦਾ ਤਰੀਕਾ">Training mode</legend>
+    <div class="form-check form-check-inline">
+      <input class="form-check-input" type="radio" name="TrainingMode" id="modeClassroom" value="Classroom" data-required="true" />
+      <label class="form-check-label" for="modeClassroom"
+             data-i18n-hi="कक्षा में" data-i18n-mr="वर्गात" data-i18n-pa="ਕਲਾਸਰੂਮ ਵਿੱਚ">Classroom</label>
+    </div>
+    <div class="form-check form-check-inline">
+      <input class="form-check-input" type="radio" name="TrainingMode" id="modeOnline" value="Online" />
+      <label class="form-check-label" for="modeOnline"
+             data-i18n-hi="ऑनलाइन" data-i18n-mr="ऑनलाइन" data-i18n-pa="ਆਨਲਾਈਨ">Online</label>
+    </div>
+  </fieldset>
+
+  <div class="col-md-6">
+    <label class="form-label" for="startDate"
+           data-i18n-hi="कब से शुरू कर सकते हैं?" data-i18n-mr="कधीपासून सुरू करू शकता?" data-i18n-pa="ਕਦੋਂ ਤੋਂ ਸ਼ੁਰੂ ਕਰ ਸਕਦੇ ਹੋ?">Earliest start date</label>
+    <input type="date" class="form-control" id="startDate" name="EarliestStartDate" />
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label" for="relocate"
+           data-i18n-hi="क्या आप प्रशिक्षण के लिए दूसरे शहर जा सकते हैं?"
+           data-i18n-mr="प्रशिक्षणासाठी दुसऱ्या शहरात जाऊ शकता का?"
+           data-i18n-pa="ਕੀ ਤੁਸੀਂ ਸਿਖਲਾਈ ਲਈ ਕਿਸੇ ਹੋਰ ਸ਼ਹਿਰ ਜਾ ਸਕਦੇ ਹੋ?">Willing to relocate for training?</label>
+    <select class="form-select" id="relocate" name="WillingToRelocate" data-show="#cityBlock">
+      <option value="" data-i18n-hi="चुनें…" data-i18n-mr="निवडा…" data-i18n-pa="ਚੁਣੋ…">Select…</option>
+      <option value="Yes" data-i18n-hi="हाँ" data-i18n-mr="होय" data-i18n-pa="ਹਾਂ">Yes</option>
+      <option value="No" data-i18n-hi="नहीं" data-i18n-mr="नाही" data-i18n-pa="ਨਹੀਂ">No</option>
+    </select>
+  </div>
+
+  <div class="col-md-6" id="cityBlock">
+    <label class="form-label" for="preferredCity"
+           data-i18n-hi="पसंदीदा शहर" data-i18n-mr="पसंतीचे शहर" data-i18n-pa="ਪਸੰਦੀਦਾ ਸ਼ਹਿਰ">Preferred city</label>
+    <input type="text" class="form-control" id="preferredCity" name="PreferredCity" data-maxlength="60" />
+  </div>
+
+  <div class="col-12">
+    <label class="form-label" for="expectations"
+           data-i18n-hi="इस प्रशिक्षण से आप क्या अपेक्षा रखते हैं?"
+           data-i18n-mr="या प्रशिक्षणाकडून तुमच्या काय अपेक्षा आहेत?"
+           data-i18n-pa="ਇਸ ਸਿਖਲਾਈ ਤੋਂ ਤੁਹਾਡੀਆਂ ਕੀ ਉਮੀਦਾਂ ਹਨ?">What do you expect from this training?</label>
+    <textarea class="form-control" id="expectations" name="Expectations" rows="3" data-maxlength="500"></textarea>
+  </div>
+
+  <hr class="mt-2" />
+
+  <div class="col-12 form-check">
+    <input class="form-check-input" type="checkbox" id="consent" name="Consent" value="Yes" data-required="true" />
+    <label class="form-check-label" for="consent"
+           data-i18n-hi="मैं प्रशिक्षण कार्यक्रम के बारे में संपर्क किए जाने की सहमति देता/देती हूँ।"
+           data-i18n-mr="मला प्रशिक्षण कार्यक्रमाबद्दल संपर्क साधण्यास माझी संमती आहे."
+           data-i18n-pa="ਮੈਂ ਸਿਖਲਾਈ ਪ੍ਰੋਗਰਾਮ ਬਾਰੇ ਸੰਪਰਕ ਕੀਤੇ ਜਾਣ ਲਈ ਸਹਿਮਤੀ ਦਿੰਦਾ/ਦਿੰਦੀ ਹਾਂ।">I consent to being contacted about the training programme.</label>
+  </div>
+</div>

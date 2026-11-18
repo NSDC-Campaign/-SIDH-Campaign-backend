@@ -1,0 +1,18 @@
+using SIDH_Api.DTOs;
+using SIDH_Api.DTOs.Common;
+using SIDH_Api.DTOs.FormResponses;
+
+namespace SIDH_Api.Interfaces
+{
+    public interface IFormResponseService
+    {
+        /// <summary>Distinct fields + values for a form's responses (columns + filter options).</summary>
+        Task<ServiceResult<FormResponseSchema>> GetSchemaAsync(int formId, int? campaignId, CancellationToken cancellationToken = default);
+
+        /// <summary>Paged responses, pivoted to field→value maps, with dynamic field filters.</summary>
+        Task<ServiceResult<PagedResult<FormResponseRow>>> QueryAsync(int formId, FormResponseQueryRequest request, CancellationToken cancellationToken = default);
+
+        /// <summary>Completion dashboard: sent vs submitted counts + per-field breakdown for the current filters.</summary>
+        Task<ServiceResult<FormResponseStats>> GetStatsAsync(int formId, FormResponseQueryRequest request, CancellationToken cancellationToken = default);
+    }
+}

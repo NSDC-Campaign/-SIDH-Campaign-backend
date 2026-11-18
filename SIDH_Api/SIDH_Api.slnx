@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="SIDH_Api.Tests/SIDH_Api.Tests.csproj" />
+  <Project Path="SIDH_Api/SIDH_Api.csproj" />
+</Solution>

@@ -1,0 +1,38 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+publish/
+*.zip
+TestResults/
+
+# Per-user / machine files. The *.user publish files hold the Azure deployment
+# password and the database connection string, so they must never be committed.
+*.user
+*.suo
+.vs/
+.idea/
+.claude/settings.local.json
+
+# Real configuration. appsettings.json and appsettings.Development.json carry no secrets and ARE tracked.
+appsettings.Production.json
+appsettings.production.json
+appsettings.*.local.json
+secrets.json
+*.pfx
+*.key
+.env
+.env.*
+
+# Logs: they have held candidate link codes and phone numbers
+Logs/
+*.log
+
+# Local safety copies made while editing
+_backups/
+*.bak
+
+# Output of Tools/New-PortalUser.ps1: holds a password hash. Run it, then delete it; never commit it.
+new-user-*.sql
+
+# One-off Smartflo API probes run by hand (and their output)
+smartflo-probe*
