@@ -587,6 +587,26 @@ namespace SIDH_Api.Tests
             Assert.DoesNotContain(handler.Calls, c => c.Path.StartsWith("/v1/dialer/campaign"));
         }
 
+        [Fact]
+        public async Task Within_one_push_call_the_list_is_found_and_attached_once_not_for_every_batch()
+        {
+            (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign(CampaignWithOneList);
+
+            DialerUploadResult first = await client.UploadBatchAsync(Batch());
+            int listLookups = handler.Calls.Count(c => c.Path == "/v1/broadcast/lists");
+            int campaignCalls = handler.Calls.Count(c => c.Path.StartsWith("/v1/dialer/campaign"));
+
+            DialerUploadResult second = await client.UploadBatchAsync(Batch());
+            DialerUploadResult third = await client.UploadBatchAsync(Batch());
+
+            // Three uploads, but the list was looked up and the campaign checked only for the first.
+            Assert.Equal(3, handler.Calls.Count(c => c.Path.StartsWith("/v1/broadcast/leads/")));
+            Assert.Equal(listLookups, handler.Calls.Count(c => c.Path == "/v1/broadcast/lists"));
+            Assert.Equal(campaignCalls, handler.Calls.Count(c => c.Path.StartsWith("/v1/dialer/campaign")));
+            Assert.Equal(first.Note, second.Note);
+            Assert.Equal(first.Note, third.Note);
+        }
+
         // ------------------------------------------------------------------ webhook events
 
         private static readonly SmartfloSettings Defaults = new();

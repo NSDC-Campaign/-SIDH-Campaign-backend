@@ -18,6 +18,11 @@ namespace SIDH_Api.Integrations.Smartflo
         private readonly SmartfloSettings _settings;
         private readonly ILogger<SmartfloDialerClient> _logger;
 
+        // For the life of this client, which is one request (one push call): the lead list of each SIDH campaign, and
+        // what attaching it to the dialer campaign came to. See EnsureListAsync and UploadBatchAsync.
+        private readonly Dictionary<int, string> _listIds = new();
+        private readonly Dictionary<string, string> _attachNotes = new(StringComparer.Ordinal);
+
         public SmartfloDialerClient(SmartfloApi api, IOptions<SmartfloSettings> settings, ILogger<SmartfloDialerClient> logger)
         {
             _api = api;
@@ -116,7 +121,14 @@ namespace SIDH_Api.Integrations.Smartflo
                     }
                 }
 
-                string note = await AttachOrExplainAsync(batch, listId, cancellationToken);
+                // The list is attached (or the reason it is not explained) once per push call, not once per batch: each
+                // check is two or three more requests to Smartflo, at its limit of a couple per second.
+                string attachKey = batch.ProviderCampaign + "|" + listId;
+                if (!_attachNotes.TryGetValue(attachKey, out string? note))
+                {
+                    note = await AttachOrExplainAsync(batch, listId, cancellationToken);
+                    _attachNotes[attachKey] = note;
+                }
 
                 _logger.LogInformation("Smartflo accepted {Rows} lead(s) for list {List} (SIDH campaign {CampaignId}).", batch.Leads.Count, listId, batch.CampaignId);
 
@@ -140,6 +152,24 @@ namespace SIDH_Api.Integrations.Smartflo
             new string((_settings.ListNamePrefix ?? string.Empty).Where(char.IsAsciiLetterOrDigit).ToArray()) + campaignId;
 
         private async Task<(string? Id, string? Error)> EnsureListAsync(DialerBatch batch, CancellationToken cancellationToken)
+        {
+            // Found once per push call: a call uploads many batches to the same list. The client lives for one request,
+            // so a list deleted in the portal is looked up afresh by the next push.
+            if (_listIds.TryGetValue(batch.CampaignId, out string? known))
+            {
+                return (known, null);
+            }
+
+            (string? Id, string? Error) found = await FindOrCreateListAsync(batch, cancellationToken);
+            if (found.Id is not null)
+            {
+                _listIds[batch.CampaignId] = found.Id;
+            }
+
+            return found;
+        }
+
+        private async Task<(string? Id, string? Error)> FindOrCreateListAsync(DialerBatch batch, CancellationToken cancellationToken)
         {
             string name = ListNameFor(batch.CampaignId);
 

@@ -23,8 +23,10 @@ namespace SIDH_Api.Services
     /// </summary>
     public class OzonetelCampaignService : IOzonetelCampaignService
     {
-        /// <summary>The most candidates one push call sends; "Select all" pushes the rest in further calls.</summary>
-        public const int PushChunkSize = 5000;
+        /// <summary>The most candidates one push call can be set to send (Dialer:PushChunkSize, default 1000).</summary>
+        public const int MaxPushChunkSize = 5000;
+
+        private readonly int _chunkSize;
         private const string StatusQueued = "Queued";
         private const string StatusCompleted = "Completed";
         private const string StatusFailed = "Failed";
@@ -48,6 +50,7 @@ namespace SIDH_Api.Services
             IOptions<AppSettings> app,
             IAuditService audit,
             IOptions<CampaignRulesSettings> rules,
+            IOptions<DialerSettings> dialerSettings,
             ILogger<OzonetelCampaignService> logger)
         {
             _db = db;
@@ -58,6 +61,7 @@ namespace SIDH_Api.Services
             _app = app.Value;
             _audit = audit;
             _rules = rules.Value;
+            _chunkSize = Math.Clamp(dialerSettings.Value.PushChunkSize, 100, MaxPushChunkSize);
             _logger = logger;
         }
 
@@ -160,7 +164,7 @@ namespace SIDH_Api.Services
             {
                 List<SidhCandidate> reachable = targets.Where(c => !string.IsNullOrWhiteSpace(c.MobileNumber)).ToList();
                 noPhoneInAudience = targets.Count - reachable.Count;
-                targets = reachable.Take(PushChunkSize).ToList();
+                targets = reachable.Take(_chunkSize).ToList();
                 remaining = reachable.Count - targets.Count;
             }
 
@@ -176,7 +180,7 @@ namespace SIDH_Api.Services
                 ExcludedOptedOut = audience.OptedOut,
                 ExcludedWrongNumber = audience.ExcludedWrongNumber,
                 Remaining = remaining,
-                ChunkSize = PushChunkSize,
+                ChunkSize = _chunkSize,
                 SkippedNoPhone = noPhoneInAudience,
             };
 
