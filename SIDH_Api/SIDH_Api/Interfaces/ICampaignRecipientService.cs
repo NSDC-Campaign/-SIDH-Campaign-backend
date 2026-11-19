@@ -22,6 +22,13 @@ namespace SIDH_Api.Interfaces
             int campaignId, string? referenceId, int userId,
             string? language = null, CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// The same for many people at once (a dialer push of thousands): one lookup of who already has a row, one insert
+        /// for the rest, one audit entry with the count. Returns how many rows were created.
+        /// </summary>
+        Task<int> EnsureRecipientsAsync(
+            int campaignId, IReadOnlyCollection<string> referenceIds, int userId, CancellationToken cancellationToken = default);
+
         /// <summary>Updates a recipient's delivery status / sent / delivered timestamps after a send.</summary>
         Task UpdateDeliveryAsync(
             int campaignId, string referenceId, string? status,

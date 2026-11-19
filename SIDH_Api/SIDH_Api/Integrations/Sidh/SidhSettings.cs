@@ -1,22 +1,84 @@
 namespace SIDH_Api.Integrations.Sidh
 {
-    /// <summary>Configuration for the external SIDH candidate directory (bound from "Sidh").</summary>
+    /// <summary>
+    /// The SIDH candidate API (bound from the "Sidh" section). Everything that differs between the mock and the real API
+    /// is a setting here, so moving from one to the other is a change of configuration, not of code.
+    /// </summary>
     public class SidhSettings
     {
         /// <summary>Base URL of the SIDH REST API. When empty, the dev stub service is used.</summary>
         public string? BaseUrl { get; set; }
 
-        /// <summary>Relative path of the candidate list endpoint (default "users").</summary>
+        /// <summary>
+        /// Relative path of the candidate list endpoint (default "users"). It may carry a query string of its own (for
+        /// example a key the API wants in the address); the paging parameters are added after it.
+        /// </summary>
         public string UsersPath { get; set; } = "users";
 
         public string? ApiKey { get; set; }
 
-        public int TimeoutSeconds { get; set; } = 10;
+        /// <summary>The header the API key is sent in (e.g. "Ocp-Apim-Subscription-Key" behind Azure API Management).</summary>
+        public string ApiKeyHeader { get; set; } = "X-Api-Key";
+
+        /// <summary>Seconds allowed for ONE request (one page). The whole list may take several requests.</summary>
+        public int TimeoutSeconds { get; set; } = 30;
 
         /// <summary>
         /// Seconds to cache the candidate list, so a single campaign send does not
         /// re-fetch the whole list once per recipient. Set to 0 to disable caching.
         /// </summary>
         public int CacheSeconds { get; set; } = 30;
+
+        /// <summary>
+        /// Read the whole list when the API starts, and again in the background before the held copy runs out (at 80%
+        /// of CacheSeconds), so users never wait for the full read. Needs "Always On" on the App Service, or the app
+        /// sleeps when idle and the first visitor waits again. False: read only when a request needs it.
+        /// </summary>
+        public bool BackgroundRefresh { get; set; } = true;
+
+        // ------------------------------------------------------------------ paging
+
+        /// <summary>
+        /// Candidates asked for per request (the "limit"). 0 fetches the list in one request with no paging parameters.
+        /// An API that ignores the parameters and returns everything still works: that is detected and the list is
+        /// taken as complete. If the API caps the page below this, it is detected from the total when the API reports
+        /// one, and otherwise the fetch simply continues until a page comes back empty.
+        /// </summary>
+        public int PageSize { get; set; } = 500;
+
+        /// <summary>Query parameter name for the number of records to skip.</summary>
+        public string OffsetParameter { get; set; } = "offset";
+
+        /// <summary>Query parameter name for the number of records per page.</summary>
+        public string LimitParameter { get; set; } = "limit";
+
+        /// <summary>
+        /// Query parameter that filters by state (several sent comma-separated: stateId=8,20). Used to count a
+        /// campaign's candidates from the API's total with one small request. Empty if the API has no such filter;
+        /// counts then come from the full list. An API that ignores the parameter is detected and not trusted.
+        /// </summary>
+        public string? StateParameter { get; set; } = "stateId";
+
+        /// <summary>
+        /// Safety stop. More pages than this means something is wrong (a total that never ends, or an offset the API
+        /// ignores); the fetch then fails rather than returning a partial list that would silently miss candidates.
+        /// </summary>
+        public int MaxPages { get; set; } = 1000;
+
+        /// <summary>Pages fetched at the same time once the API has said how many records there are in total.</summary>
+        public int MaxParallelRequests { get; set; } = 4;
+
+        /// <summary>
+        /// Where the records are in a wrapped response such as { "data": [...] }. Empty = found automatically (a plain
+        /// list, or the first of data, items, results, records, candidates, users).
+        /// </summary>
+        public string? ItemsProperty { get; set; }
+
+        /// <summary>
+        /// Where the total number of records is in a wrapped response. Empty = found automatically (total, totalCount,
+        /// total_count, totalRecords, totalItems, at the top or under meta/pagination). "count" is deliberately not
+        /// guessed: some APIs use it for the size of the page, which would end the fetch after one page.
+        /// </summary>
+        public string? TotalProperty { get; set; }
     }
 }

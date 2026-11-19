@@ -16,7 +16,8 @@ namespace SIDH_Api.Services
     /// </summary>
     public class CampaignAudienceService : ICampaignAudienceService
     {
-        private const int MaxCandidates = 5000;
+        /// <summary>Names returned per group by a summary preview (the counts are always complete).</summary>
+        private const int SummaryListLimit = 100;
 
         private readonly SidhContext _db;
         private readonly ISidhCandidateService _sidh;
@@ -112,6 +113,94 @@ namespace SIDH_Api.Services
             };
         }
 
+        public async Task<ServiceResult<CampaignCandidateCount>> GetCandidateCountAsync(int campaignId, CancellationToken cancellationToken = default)
+        {
+            bool exists = await _db.Campaigns.AsNoTracking().AnyAsync(c => c.CampaignId == campaignId, cancellationToken);
+            if (!exists)
+            {
+                return ServiceResult<CampaignCandidateCount>.Fail($"Campaign {campaignId} was not found.", StatusCodes.Status404NotFound);
+            }
+
+            List<int> stateIds = await _db.CampaignStates.AsNoTracking()
+                .Where(cs => cs.CampaignId == campaignId)
+                .Select(cs => cs.StateId)
+                .Distinct()
+                .OrderBy(id => id)
+                .ToListAsync(cancellationToken);
+
+            try
+            {
+                int count = await _sidh.CountAsync(stateIds, cancellationToken);
+                return ServiceResult<CampaignCandidateCount>.Ok(new CampaignCandidateCount { CampaignId = campaignId, StateIds = stateIds, InStates = count });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "SIDH candidate count failed for campaign {CampaignId}.", campaignId);
+                return ServiceResult<CampaignCandidateCount>.Fail("Could not reach SIDH to count the candidates.", StatusCodes.Status502BadGateway);
+            }
+        }
+
+        public async Task<ServiceResult<CampaignCandidatePage>> GetCandidatePageAsync(
+            int campaignId, string? search, int page, int pageSize, CancellationToken cancellationToken = default)
+        {
+            Campaign? campaign = await _db.Campaigns.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
+            if (campaign is null)
+            {
+                return ServiceResult<CampaignCandidatePage>.Fail($"Campaign {campaignId} was not found.", StatusCodes.Status404NotFound);
+            }
+
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 100);
+
+            Resolved resolved;
+            try
+            {
+                resolved = await ResolveCoreAsync(campaign, null, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "SIDH candidate fetch failed while listing candidates of campaign {CampaignId}.", campaignId);
+                return ServiceResult<CampaignCandidatePage>.Fail("Could not reach SIDH to resolve candidates.", StatusCodes.Status502BadGateway);
+            }
+
+            // Search by reference ID or name, within the campaign's audience only.
+            string term = (search ?? string.Empty).Trim();
+            IEnumerable<SidhCandidate> matching = term.Length == 0
+                ? resolved.All
+                : resolved.All.Where(c => c.ReferenceId.Contains(term, StringComparison.OrdinalIgnoreCase)
+                                          || (c.FullName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+            List<SidhCandidate> found = matching.ToList();
+
+            var result = new CampaignCandidatePage
+            {
+                Total = found.Count,
+                AudienceTotal = resolved.All.Count,
+                Page = page,
+                PageSize = pageSize,
+                Items = found
+                    .Skip((page - 1) * pageSize)
+                    .Take(pageSize)
+                    .Select(c => new CampaignCandidateRow
+                    {
+                        ReferenceId = c.ReferenceId,
+                        Name = c.FullName,
+                        // Masked here: the browser never receives a full number.
+                        Phone = PiiMasking.MaskPhone(c.MobileNumber),
+                        State = c.State,
+                        HasPhone = !string.IsNullOrWhiteSpace(c.MobileNumber),
+                        // The same order as the review: wrong number, already pushed, earlier non-responder, included.
+                        Group = resolved.WrongNumber.ContainsKey(c.ReferenceId) ? "WrongNumber"
+                            : resolved.AlreadySent.ContainsKey(c.ReferenceId) ? "AlreadyPushed"
+                            : resolved.Pending.ContainsKey(c.ReferenceId) ? "Pending"
+                            : "Included",
+                    })
+                    .ToList(),
+            };
+
+            return ServiceResult<CampaignCandidatePage>.Ok(result);
+        }
+
         public async Task<ServiceResult<CampaignPushPreview>> GetPreviewAsync(
             int campaignId, CampaignAudienceRequest request, CancellationToken cancellationToken = default)
         {
@@ -146,6 +235,9 @@ namespace SIDH_Api.Services
                 ExcludedOptedOut = resolved.OptedOut,
             };
 
+            // A summary keeps the counts complete but returns only the first few names of each group.
+            bool Keep(List<PushCandidatePreview> list) => !request.Summary || list.Count < SummaryListLimit;
+
             foreach (SidhCandidate candidate in resolved.All)
             {
                 var item = new PushCandidatePreview
@@ -161,27 +253,48 @@ namespace SIDH_Api.Services
                 // to see next.
                 if (resolved.WrongNumber.TryGetValue(candidate.ReferenceId, out NumberFlagInfo? flag))
                 {
-                    item.WrongNumberReason = flag.Reason;
-                    item.WrongNumberFlaggedDate = flag.FlaggedDate;
-                    preview.ExcludedWrongNumber.Add(item);
+                    preview.ExcludedWrongNumberCount++;
+                    if (Keep(preview.ExcludedWrongNumber))
+                    {
+                        item.WrongNumberReason = flag.Reason;
+                        item.WrongNumberFlaggedDate = flag.FlaggedDate;
+                        preview.ExcludedWrongNumber.Add(item);
+                    }
                 }
                 else if (resolved.AlreadySent.TryGetValue(candidate.ReferenceId, out DateTime? sentDate))
                 {
-                    item.PushedDate = sentDate;
-                    preview.ExcludedAlreadyPushed.Add(item);
+                    preview.ExcludedAlreadyPushedCount++;
+                    if (Keep(preview.ExcludedAlreadyPushed))
+                    {
+                        item.PushedDate = sentDate;
+                        preview.ExcludedAlreadyPushed.Add(item);
+                    }
                 }
                 else if (resolved.Pending.TryGetValue(candidate.ReferenceId, out CampaignPendingInfo? pending))
                 {
-                    item.PendingCampaignId = pending.CampaignId;
-                    item.PendingCampaignName = pending.CampaignName;
-                    item.PendingSentDate = pending.SentDate;
-                    preview.ExcludedPending.Add(item);
+                    preview.ExcludedPendingCount++;
+                    if (Keep(preview.ExcludedPending))
+                    {
+                        item.PendingCampaignId = pending.CampaignId;
+                        item.PendingCampaignName = pending.CampaignName;
+                        item.PendingSentDate = pending.SentDate;
+                        preview.ExcludedPending.Add(item);
+                    }
                 }
                 else
                 {
-                    preview.Included.Add(item);
+                    preview.IncludedCount++;
+                    if (Keep(preview.Included))
+                    {
+                        preview.Included.Add(item);
+                    }
                 }
             }
+
+            preview.ListsTruncated = preview.Included.Count < preview.IncludedCount
+                || preview.ExcludedPending.Count < preview.ExcludedPendingCount
+                || preview.ExcludedAlreadyPushed.Count < preview.ExcludedAlreadyPushedCount
+                || preview.ExcludedWrongNumber.Count < preview.ExcludedWrongNumberCount;
 
             return ServiceResult<CampaignPushPreview>.Ok(preview);
         }
@@ -233,7 +346,14 @@ namespace SIDH_Api.Services
 
             IReadOnlyDictionary<string, int> stateIdByName = await _states.GetStateIdMapAsync(cancellationToken);
 
-            IReadOnlyList<SidhCandidate> allCandidates = await _sidh.GetCandidatesAsync(cancellationToken);
+            // Only the campaign's own states are read from SIDH (its state filter), unless the campaign follows up an
+            // earlier one: that counts who is no longer in SIDH at all, which needs everyone. With the whole list already
+            // held (the background refresh), the states are picked from it with no request at all.
+            bool needsEveryone = targetStateIds.Count == 0
+                || Helpers.CampaignAudience.IsSeriesFilter(campaign.AudienceMode ?? Helpers.CampaignAudience.All);
+            IReadOnlyList<SidhCandidate> allCandidates = needsEveryone
+                ? await _sidh.GetCandidatesAsync(cancellationToken)
+                : await _sidh.GetCandidatesInStatesAsync(targetStateIds, cancellationToken);
 
             // Prefer the id SIDH now reports directly; fall back to resolving the
             // state name for older payloads without one.
@@ -369,7 +489,9 @@ namespace SIDH_Api.Services
                 query = query.Where(c => picked.Contains(c.ReferenceId));
             }
 
-            List<SidhCandidate> targets = query.Take(MaxCandidates).ToList();
+            // The whole audience: no cap here. Each send caps what it contacts in one go (a dialer push sends at most
+            // a chunk per call, WhatsApp its own limit), and the preview caps the names it returns.
+            List<SidhCandidate> targets = query.ToList();
 
             // Of those still in scope, which this campaign has already reached.
             var alreadySent = targets

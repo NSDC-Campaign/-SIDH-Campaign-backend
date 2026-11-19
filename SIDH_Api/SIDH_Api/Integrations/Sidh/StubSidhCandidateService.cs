@@ -27,6 +27,16 @@ namespace SIDH_Api.Integrations.Sidh
             return Task.FromResult(Candidates);
         }
 
+        public Task<IReadOnlyList<SidhCandidate>> GetCandidatesInStatesAsync(IReadOnlyCollection<int>? stateIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Candidates);
+
+        public Task RefreshAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<int> CountAsync(IReadOnlyCollection<int>? stateIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult(stateIds is { Count: > 0 }
+                ? Candidates.Count(c => c.StateId is int s && stateIds.Contains(s))
+                : Candidates.Count);
+
         public Task<SidhCandidate?> GetCandidateByReferenceIdAsync(string referenceId, CancellationToken cancellationToken = default)
         {
             _logger.LogWarning(

@@ -117,5 +117,19 @@ namespace SIDH_Api.Interfaces
         /// </summary>
         Task<ServiceResult<CampaignPushPreview>> GetPreviewAsync(
             int campaignId, CampaignAudienceRequest request, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// How many candidates SIDH holds in the campaign's target states: a number only, cheap enough for a page
+        /// header. The exact audience after the campaign's rules (already contacted, opted out, wrong number) is in the
+        /// preview.
+        /// </summary>
+        Task<ServiceResult<CampaignCandidateCount>> GetCandidateCountAsync(int campaignId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// One page of the campaign's audience for the picker (search by reference ID or name), so the browser never
+        /// receives the whole list. Phones are masked.
+        /// </summary>
+        Task<ServiceResult<CampaignCandidatePage>> GetCandidatePageAsync(
+            int campaignId, string? search, int page, int pageSize, CancellationToken cancellationToken = default);
     }
 }

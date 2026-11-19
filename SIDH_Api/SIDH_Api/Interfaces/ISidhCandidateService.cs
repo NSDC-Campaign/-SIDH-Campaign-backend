@@ -11,5 +11,21 @@ namespace SIDH_Api.Interfaces
         Task<IReadOnlyList<SidhCandidate>> GetCandidatesAsync(CancellationToken cancellationToken = default);
 
         Task<SidhCandidate?> GetCandidateByReferenceIdAsync(string referenceId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// How many candidates SIDH holds in these states (empty = all states), without downloading them when SIDH can
+        /// report the number itself. Only a count: no candidate details.
+        /// </summary>
+        Task<int> CountAsync(IReadOnlyCollection<int>? stateIds, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Candidates in these states (empty = all), read from SIDH with its state filter when the whole list is not
+        /// already held, so a campaign reads only its own states. May also return candidates SIDH gives no state ID for;
+        /// the caller places them by state name.
+        /// </summary>
+        Task<IReadOnlyList<SidhCandidate>> GetCandidatesInStatesAsync(IReadOnlyCollection<int>? stateIds, CancellationToken cancellationToken = default);
+
+        /// <summary>Reads the whole list again and replaces the held copy, while requests keep using the current one.</summary>
+        Task RefreshAsync(CancellationToken cancellationToken = default);
     }
 }

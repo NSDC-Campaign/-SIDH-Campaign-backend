@@ -76,6 +76,62 @@ namespace SIDH_Api.Services
             return new RecipientHandle(recipient.CampaignRecipientId, recipient.ReferenceId, recipient.Token);
         }
 
+        public async Task<int> EnsureRecipientsAsync(
+            int campaignId, IReadOnlyCollection<string> referenceIds, int userId, CancellationToken cancellationToken = default)
+        {
+            List<string> wanted = referenceIds
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Select(r => r.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (wanted.Count == 0)
+            {
+                return 0;
+            }
+
+            // Who already has a row, in slices (a query parameter list has a limit).
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string[] slice in wanted.Chunk(1000))
+            {
+                List<string> found = await _db.CampaignRecipients.AsNoTracking()
+                    .Where(r => r.CampaignId == campaignId && slice.Contains(r.ReferenceId))
+                    .Select(r => r.ReferenceId)
+                    .ToListAsync(cancellationToken);
+                existing.UnionWith(found);
+            }
+
+            List<CampaignRecipient> created = wanted
+                .Where(r => !existing.Contains(r))
+                .Select(r => new CampaignRecipient
+                {
+                    CampaignId = campaignId,
+                    ReferenceId = r,
+                    Token = SecureTokenGenerator.Generate(),
+                    DeliveryStatus = "Pending",
+                    FormSubmitted = false,
+                })
+                .ToList();
+
+            if (created.Count == 0)
+            {
+                return 0;
+            }
+
+            // Persist BEFORE anything is sent, as for a single recipient. The rows are not kept in the context afterwards,
+            // so a push of thousands does not slow every later save down.
+            _db.CampaignRecipients.AddRange(created);
+            await _db.SaveChangesAsync(cancellationToken);
+            foreach (CampaignRecipient row in created)
+            {
+                _db.Entry(row).State = EntityState.Detached;
+            }
+
+            await _audit.LogAsync(userId, "CreateCampaignRecipients", nameof(Campaign), campaignId.ToString(),
+                cancellationToken, $"{created.Count} recipient(s)");
+
+            return created.Count;
+        }
+
         public async Task UpdateDeliveryAsync(
             int campaignId, string referenceId, string? status,
             DateTime? sentDate, DateTime? deliveredDate, CancellationToken cancellationToken = default)

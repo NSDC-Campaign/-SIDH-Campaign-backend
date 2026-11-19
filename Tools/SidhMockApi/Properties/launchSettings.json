@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "SidhMockApi": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "launchUrl": "api/sidhcandidates?offset=0&limit=5",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "applicationUrl": "http://localhost:5299"
+    }
+  }
+}

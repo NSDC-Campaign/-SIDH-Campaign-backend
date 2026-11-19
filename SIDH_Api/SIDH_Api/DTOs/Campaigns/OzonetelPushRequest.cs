@@ -63,6 +63,19 @@ namespace SIDH_Api.DTOs.Campaigns
 
         /// <summary>Left out because the person asked not to be contacted on this channel (do-not-contact list). Not a choice the operator can undo here.</summary>
         public int ExcludedOptedOut { get; set; }
+
+        // The size of each group. With a summary preview the lists above hold only the first few names, so these are
+        // the real numbers; with a full preview they equal the lists' lengths.
+        public int IncludedCount { get; set; }
+
+        public int ExcludedPendingCount { get; set; }
+
+        public int ExcludedAlreadyPushedCount { get; set; }
+
+        public int ExcludedWrongNumberCount { get; set; }
+
+        /// <summary>True when the lists hold only the first few names of each group (a summary preview).</summary>
+        public bool ListsTruncated { get; set; }
     }
 
     /// <summary>
@@ -192,6 +205,15 @@ namespace SIDH_Api.DTOs.Campaigns
 
         /// <summary>Held back because their number is flagged as wrong (Numbers to fix).</summary>
         public int ExcludedWrongNumber { get; set; }
+
+        /// <summary>
+        /// With "Select all": candidates with a number still to push after this call. A push sends at most
+        /// <see cref="ChunkSize"/> at a time; the page calls again until this is 0.
+        /// </summary>
+        public int Remaining { get; set; }
+
+        /// <summary>The most candidates one push call sends.</summary>
+        public int ChunkSize { get; set; }
 
         /// <summary>What the operator still has to do in the dialer's own portal (for example attach the lead list and start the campaign), when there is something.</summary>
         public string? ProviderNote { get; set; }

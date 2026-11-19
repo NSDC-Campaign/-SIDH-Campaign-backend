@@ -91,12 +91,16 @@ else
     builder.Services.AddHttpClient<ISidhCandidateService, SidhCandidateService>(client =>
     {
         client.BaseAddress = new Uri(sidhSettings.BaseUrl.TrimEnd('/') + "/");
-        client.Timeout = TimeSpan.FromSeconds(sidhSettings.TimeoutSeconds > 0 ? sidhSettings.TimeoutSeconds : 10);
+        // Per request: the list is read in pages (Sidh:PageSize), each with this much time.
+        client.Timeout = TimeSpan.FromSeconds(sidhSettings.TimeoutSeconds > 0 ? sidhSettings.TimeoutSeconds : 30);
         if (!string.IsNullOrWhiteSpace(sidhSettings.ApiKey))
         {
-            client.DefaultRequestHeaders.Add("X-Api-Key", sidhSettings.ApiKey);
+            client.DefaultRequestHeaders.Add(string.IsNullOrWhiteSpace(sidhSettings.ApiKeyHeader) ? "X-Api-Key" : sidhSettings.ApiKeyHeader, sidhSettings.ApiKey);
         }
     });
+
+    // Keeps the candidate list warm (read at start-up and before it runs out), so nobody waits for the full read.
+    builder.Services.AddHostedService<SidhCandidateRefresher>();
 }
 
 // Ozonetel CloudAgent: runs the actual campaigns (SMS / WhatsApp / IVRS / agent

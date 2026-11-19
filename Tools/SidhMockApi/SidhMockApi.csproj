@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    A stand-in for the SIDH candidate API, for development and performance tests only. It is a separate program, not
+    part of the SIDH Communication Platform API, and is never deployed with it.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>SidhMockApi</RootNamespace>
+  </PropertyGroup>
+
+</Project>

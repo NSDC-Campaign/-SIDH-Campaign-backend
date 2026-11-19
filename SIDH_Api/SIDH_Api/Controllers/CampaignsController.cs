@@ -139,6 +139,37 @@ namespace SIDH_Api.Controllers
         /// plus those held back for review (already contacted by this campaign, or
         /// non-responders from an earlier one). Same rules as the send itself.
         /// </summary>
+        /// <summary>
+        /// How many candidates SIDH holds in the campaign's target states: a number only (no candidate details), read
+        /// from SIDH's own total where it reports one, so the campaign page does not download the whole list for it.
+        /// </summary>
+        [HttpGet("{id:int}/candidate-count")]
+        public async Task<IActionResult> GetCandidateCount(int id, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await _audienceService.GetCandidateCountAsync(id, cancellationToken));
+        }
+
+        /// <summary>
+        /// One page of the campaign's audience for the candidate picker (names and masked phones), searchable by
+        /// reference ID or name. Shows personal data, so it needs the candidate-directory permission as well as
+        /// reporting, and every look is audited (how many rows were shown, never which).
+        /// </summary>
+        [HttpGet("{id:int}/candidates")]
+        [Authorize(Policy = AccessPolicies.CandidateDirectory)]
+        public async Task<IActionResult> GetCandidates(int id, [FromQuery] string? search, [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
+            CancellationToken cancellationToken = default)
+        {
+            ServiceResult<CampaignCandidatePage> result = await _audienceService.GetCandidatePageAsync(id, search, page, pageSize, cancellationToken);
+            if (result.Success && result.Data is { } data)
+            {
+                int? userId = int.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out int parsed) ? parsed : null;
+                await _audit.LogAsync(userId, "ViewCampaignCandidates", "SidhCandidate", $"campaign {id}: {data.Items.Count} records",
+                    CancellationToken.None);
+            }
+
+            return ToActionResult(result);
+        }
+
         [HttpPost("{id:int}/audience-preview")]
         public async Task<IActionResult> GetAudiencePreview(int id, [FromBody] CampaignAudienceRequest request, CancellationToken cancellationToken)
         {

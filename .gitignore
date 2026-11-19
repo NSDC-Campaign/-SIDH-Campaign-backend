@@ -36,3 +36,6 @@ new-user-*.sql
 
 # One-off Smartflo API probes run by hand (and their output)
 smartflo-probe*
+
+# The mock SIDH API's candidate overrides: may hold real (test) phone numbers
+Tools/SidhMockApi/overrides.json

@@ -23,7 +23,8 @@ namespace SIDH_Api.Services
     /// </summary>
     public class OzonetelCampaignService : IOzonetelCampaignService
     {
-        private const int MaxCandidates = 5000;
+        /// <summary>The most candidates one push call sends; "Select all" pushes the rest in further calls.</summary>
+        public const int PushChunkSize = 5000;
         private const string StatusQueued = "Queued";
         private const string StatusCompleted = "Completed";
         private const string StatusFailed = "Failed";
@@ -121,6 +122,14 @@ namespace SIDH_Api.Services
                 return ServiceResult<OzonetelPushResult>.Fail(blocked, StatusCodes.Status409Conflict);
             }
 
+            // Nothing ticked pushes nobody: the operator either ticks candidates or chooses "Select all" in the picker.
+            // (An empty selection used to mean everyone, which one careless click could turn into lakhs of calls.)
+            if (!request.SelectAll && (request.ReferenceIds is null || request.ReferenceIds.All(string.IsNullOrWhiteSpace)))
+            {
+                return ServiceResult<OzonetelPushResult>.Fail(
+                    "Select the candidates to push, or choose \"Select all\" in the candidate list.", StatusCodes.Status400BadRequest);
+            }
+
             // --- Targeting: the shared audience rules, identical to the preview, so
             // what the operator reviewed is exactly what gets pushed.
             ResolvedAudience audience;
@@ -142,6 +151,19 @@ namespace SIDH_Api.Services
                     audience.EmptyReason("push", "pushed to the dialer"), StatusCodes.Status400BadRequest);
             }
 
+            // "Select all": one chunk per call. Candidates with a number go first, so people SIDH has no number for can
+            // never fill a chunk and stall the rest; the page calls again until nothing remains. Those already pushed
+            // drop out of the audience by themselves (held back as "already pushed"), so each call takes the next chunk.
+            int remaining = 0;
+            int noPhoneInAudience = 0;
+            if (request.SelectAll)
+            {
+                List<SidhCandidate> reachable = targets.Where(c => !string.IsNullOrWhiteSpace(c.MobileNumber)).ToList();
+                noPhoneInAudience = targets.Count - reachable.Count;
+                targets = reachable.Take(PushChunkSize).ToList();
+                remaining = reachable.Count - targets.Count;
+            }
+
             // --- Build one upload row per reachable candidate.
             var result = new OzonetelPushResult
             {
@@ -153,7 +175,18 @@ namespace SIDH_Api.Services
                 ExcludedResponded = audience.RespondedHere,
                 ExcludedOptedOut = audience.OptedOut,
                 ExcludedWrongNumber = audience.ExcludedWrongNumber,
+                Remaining = remaining,
+                ChunkSize = PushChunkSize,
+                SkippedNoPhone = noPhoneInAudience,
             };
+
+            // Recipients (secure tokens) exist before the data leaves us, so a submission from either link reconciles to
+            // this campaign. Created for the whole chunk at once: one lookup and one insert, not two trips per person.
+            await _recipients.EnsureRecipientsAsync(
+                campaignId,
+                targets.Where(c => !string.IsNullOrWhiteSpace(c.MobileNumber)).Select(c => c.ReferenceId).ToList(),
+                userId,
+                cancellationToken);
 
             var leads = new List<DialerLead>(targets.Count);
             foreach (SidhCandidate candidate in targets)
@@ -164,11 +197,6 @@ namespace SIDH_Api.Services
                     result.SkippedNoPhone++;
                     continue;
                 }
-
-                // Recipient (secure token) exists before the data leaves us, so a
-                // submission from either URL reconciles to this campaign.
-                await _recipients.EnsureRecipientAsync(
-                    campaignId, candidate.ReferenceId, userId, cancellationToken: cancellationToken);
 
                 // The campaign's channel is sealed into the link, so a submission
                 // reports the channel it was actually delivered on even if the
@@ -384,6 +412,12 @@ namespace SIDH_Api.Services
             }
 
             await _db.SaveChangesAsync(cancellationToken);
+
+            // Saved: let go of them, so the next batch's save does not have to look through every row of the push.
+            foreach (CampaignRecipient row in rows)
+            {
+                _db.Entry(row).State = EntityState.Detached;
+            }
         }
 
         private static OzonetelUploadResponse Map(OzonetelUpload u) => new()

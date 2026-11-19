@@ -1,0 +1,13 @@
+// Copy this file to overrides.json (same folder) and edit it. Each entry names a candidate by referenceId and gives
+// the fields to change; anything not listed keeps its generated value. null empties a field (for example a candidate
+// with no number). stateId and state cannot be changed here: use MockSidh:States.
+//
+// The mock reads overrides.json again whenever you save it. The platform keeps the list for Sidh:CacheSeconds (30 s),
+// so it sees the change within that time.
+//
+// overrides.json is ignored by Git: put real phone numbers (your own test phones) only there, never in this file.
+[
+  { "referenceId": "SIDHM0000001", "phone": "5000000001" },
+  { "referenceId": "SIDHM0000002", "phone": null },
+  { "referenceId": "SIDHM0120001", "phone": "5000000003", "name": "Test Candidate Punjab", "status": "Placed" }
+]
