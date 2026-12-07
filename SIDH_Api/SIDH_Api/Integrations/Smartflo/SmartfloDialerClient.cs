@@ -21,7 +21,13 @@ namespace SIDH_Api.Integrations.Smartflo
         // For the life of this client, which is one request (one push call): the lead list of each SIDH campaign, and
         // what attaching it to the dialer campaign came to. See EnsureListAsync and UploadBatchAsync.
         private readonly Dictionary<int, string> _listIds = new();
-        private readonly Dictionary<string, string> _attachNotes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, AttachState> _attachNotes = new(StringComparer.Ordinal);
+
+        /// <summary>How many batches of one push call may try to attach the list after it failed for a passing reason.</summary>
+        private const int MaxAttachAttempts = 3;
+
+        /// <summary>What attaching came to: the note for the operator, whether it is settled (no point trying again), and how many tries it took.</summary>
+        private sealed record AttachState(string Note, bool Settled, int Attempts);
 
         public SmartfloDialerClient(SmartfloApi api, IOptions<SmartfloSettings> settings, ILogger<SmartfloDialerClient> logger)
         {
@@ -123,11 +129,19 @@ namespace SIDH_Api.Integrations.Smartflo
 
                 // The list is attached (or the reason it is not explained) once per push call, not once per batch: each
                 // check is two or three more requests to Smartflo, at its limit of a couple per second.
+                // Only a settled outcome is kept: after a passing failure (a 429, a 5xx, a timeout) the next batch tries
+                // again, up to MaxAttachAttempts times in one push call.
                 string attachKey = batch.ProviderCampaign + "|" + listId;
-                if (!_attachNotes.TryGetValue(attachKey, out string? note))
+                _attachNotes.TryGetValue(attachKey, out AttachState? state);
+                string note;
+                if (state is not null && (state.Settled || state.Attempts >= MaxAttachAttempts))
                 {
-                    note = await AttachOrExplainAsync(batch, listId, cancellationToken);
-                    _attachNotes[attachKey] = note;
+                    note = state.Note;
+                }
+                else
+                {
+                    (note, bool settled) = await TryAttachOrExplainAsync(batch, listId, cancellationToken);
+                    _attachNotes[attachKey] = new AttachState(note, settled, (state?.Attempts ?? 0) + 1);
                 }
 
                 _logger.LogInformation("Smartflo accepted {Rows} lead(s) for list {List} (SIDH campaign {CampaignId}).", batch.Leads.Count, listId, batch.CampaignId);
@@ -236,14 +250,37 @@ namespace SIDH_Api.Integrations.Smartflo
             return null;
         }
 
-        /// <summary>Attaches the list to the dialer campaign when that is switched on; otherwise says what the operator does in the portal.</summary>
-        private async Task<string> AttachOrExplainAsync(DialerBatch batch, string listId, CancellationToken cancellationToken)
+        /// <summary>
+        /// Runs <see cref="AttachOrExplainAsync"/> after Smartflo has already taken the rows, so an error here must not
+        /// turn the batch into a failure (it would be pushed again and the leads duplicated): it becomes a note instead.
+        /// </summary>
+        private async Task<(string Note, bool Settled)> TryAttachOrExplainAsync(DialerBatch batch, string listId, CancellationToken cancellationToken)
         {
-            string manual = $"In the Smartflo portal, make sure the lead list {ListNameFor(batch.CampaignId)} is attached to dialer campaign {batch.ProviderCampaign}, then start the campaign.";
+            try
+            {
+                return await AttachOrExplainAsync(batch, listId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Attaching list {List} to Smartflo dialer campaign {Campaign} failed after the leads were uploaded.", listId, batch.ProviderCampaign);
+                return ($"The leads were uploaded, but the list could not be attached to dialer campaign {batch.ProviderCampaign} (Smartflo could not be reached). " + ManualAttachNote(batch), false);
+            }
+        }
+
+        private string ManualAttachNote(DialerBatch batch) =>
+            $"In the Smartflo portal, make sure the lead list {ListNameFor(batch.CampaignId)} is attached to dialer campaign {batch.ProviderCampaign}, then start the campaign.";
+
+        /// <summary>
+        /// Attaches the list to the dialer campaign when that is switched on; otherwise says what the operator does in the portal.
+        /// Settled is false only for passing failures (a refused or unanswered request), which are worth trying again.
+        /// </summary>
+        private async Task<(string Note, bool Settled)> AttachOrExplainAsync(DialerBatch batch, string listId, CancellationToken cancellationToken)
+        {
+            string manual = ManualAttachNote(batch);
 
             if (!_settings.AutoAttachList)
             {
-                return manual;
+                return (manual, true);
             }
 
             string listName = ListNameFor(batch.CampaignId);
@@ -255,7 +292,7 @@ namespace SIDH_Api.Integrations.Smartflo
             if (!before.Succeeded)
             {
                 _logger.LogWarning("Could not read Smartflo dialer campaign {Campaign} before attaching list {List}: {Reason}", batch.ProviderCampaign, listId, before.Describe());
-                return $"Could not read dialer campaign {batch.ProviderCampaign} ({before.Describe()}), so the list was not attached. " + manual;
+                return ($"Could not read dialer campaign {batch.ProviderCampaign} ({before.Describe()}), so the list was not attached. " + manual, false);
             }
 
             string? name;
@@ -273,19 +310,19 @@ namespace SIDH_Api.Integrations.Smartflo
             {
                 // Without the current lists, an update could drop the campaign's other lists: change nothing.
                 _logger.LogWarning("Smartflo dialer campaign {Campaign}: name or lead lists not found in its details; list {List} not attached.", batch.ProviderCampaign, listId);
-                return $"The current lead lists of dialer campaign {batch.ProviderCampaign} could not be read, so nothing was changed. " + manual;
+                return ($"The current lead lists of dialer campaign {batch.ProviderCampaign} could not be read, so nothing was changed. " + manual, true);
             }
 
             AttachedList? ours = lists.FirstOrDefault(l => l.ListId == listId);
             if (ours is { Status: 1 })
             {
-                return $"The lead list {listName} is attached to dialer campaign {batch.ProviderCampaign}. Start the campaign in the Smartflo portal if it is not running.";
+                return ($"The lead list {listName} is attached to dialer campaign {batch.ProviderCampaign}. Start the campaign in the Smartflo portal if it is not running.", true);
             }
 
             int otherActive = lists.Count(l => l.Status == 1 && l.ListId != listId);
             if (otherActive >= SmartfloCampaignLists.MaxActiveLists)
             {
-                return $"Dialer campaign {batch.ProviderCampaign} already has {otherActive} active lead lists (Smartflo's maximum is {SmartfloCampaignLists.MaxActiveLists}), so {listName} was not attached. Deactivate one, then attach {listName} in the Smartflo portal.";
+                return ($"Dialer campaign {batch.ProviderCampaign} already has {otherActive} active lead lists (Smartflo's maximum is {SmartfloCampaignLists.MaxActiveLists}), so {listName} was not attached. Deactivate one, then attach {listName} in the Smartflo portal.", true);
             }
 
             // 2. Send the same lists back with ours added (or switched on), and the campaign's own name. Nothing else.
@@ -297,7 +334,7 @@ namespace SIDH_Api.Integrations.Smartflo
             if (!attach.Succeeded)
             {
                 _logger.LogWarning("Smartflo would not attach list {List} to dialer campaign {Campaign}: {Reason}", listId, batch.ProviderCampaign, attach.Describe());
-                return "Smartflo would not attach the list automatically (" + attach.Describe() + "). " + manual;
+                return ("Smartflo would not attach the list automatically (" + attach.Describe() + "). " + manual, false);
             }
 
             // 3. Read it again: is the list on, and did anything other than the lead lists change? Smartflo does not say
@@ -308,20 +345,21 @@ namespace SIDH_Api.Integrations.Smartflo
                 JsonElement? campaign = doc is null ? null : SmartfloCampaignLists.Campaign(doc.RootElement);
                 if (campaign is null)
                 {
-                    return $"The lead list {listName} was sent to dialer campaign {batch.ProviderCampaign}, but the campaign could not be read back to confirm. Check it in the Smartflo portal.";
+                    // The update went through; the next batch's read will find the list on (settled) or not.
+                    return ($"The lead list {listName} was sent to dialer campaign {batch.ProviderCampaign}, but the campaign could not be read back to confirm. Check it in the Smartflo portal.", false);
                 }
 
                 List<string> changed = SmartfloCampaignLists.Changed(settingsBefore, SmartfloCampaignLists.Settings(campaign.Value));
                 if (changed.Count > 0)
                 {
                     _logger.LogWarning("Attaching list {List} changed other settings of Smartflo dialer campaign {Campaign}: {Settings}", listId, batch.ProviderCampaign, string.Join(", ", changed));
-                    return $"The lead list {listName} was attached to dialer campaign {batch.ProviderCampaign}, but Smartflo also changed these campaign settings: {string.Join(", ", changed.Take(10))}. Check the campaign in the Smartflo portal before starting it.";
+                    return ($"The lead list {listName} was attached to dialer campaign {batch.ProviderCampaign}, but Smartflo also changed these campaign settings: {string.Join(", ", changed.Take(10))}. Check the campaign in the Smartflo portal before starting it.", true);
                 }
 
                 bool on = SmartfloCampaignLists.Lists(campaign.Value)?.Any(l => l.ListId == listId && l.Status == 1) == true;
                 return on
-                    ? $"The lead list {listName} was attached to dialer campaign {batch.ProviderCampaign}. Start the campaign in the Smartflo portal if it is not running."
-                    : $"Smartflo accepted the update, but {listName} does not show as active on dialer campaign {batch.ProviderCampaign}. " + manual;
+                    ? ($"The lead list {listName} was attached to dialer campaign {batch.ProviderCampaign}. Start the campaign in the Smartflo portal if it is not running.", true)
+                    : ($"Smartflo accepted the update, but {listName} does not show as active on dialer campaign {batch.ProviderCampaign}. " + manual, true);
             }
         }
 
