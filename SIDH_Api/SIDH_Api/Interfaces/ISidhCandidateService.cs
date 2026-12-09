@@ -3,8 +3,9 @@ using SIDH_Api.Integrations.Sidh;
 namespace SIDH_Api.Interfaces
 {
     /// <summary>
-    /// Reads candidates from the external SIDH directory. Results are transient and
-    /// must never be persisted (name / phone stay in memory only).
+    /// Reads candidates from the external SIDH directory, or (Sidh:Source = "Database") from dbo.CandidateImport, a
+    /// client file loaded into the database. The application never writes candidate names or phone numbers anywhere
+    /// else: they stay in memory while in use.
     /// </summary>
     public interface ISidhCandidateService
     {

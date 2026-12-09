@@ -1,0 +1,604 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using SIDH_Api.DTOs;
+using SIDH_Api.DTOs.Campaigns;
+using SIDH_Api.Entities;
+using SIDH_Api.Helpers;
+using SIDH_Api.Integrations.Sidh;
+using SIDH_Api.Interfaces;
+
+namespace SIDH_Api.Services
+{
+    /// <summary>
+    /// Background sending of a campaign (SMS). Start checks the campaign as Execute does, works out the audience with
+    /// the same rules as the review screen (target states, already-sent and earlier non-responders held back unless
+    /// ticked, opt-outs and wrong numbers left out) and records a run. The worker then sends it in batches:
+    /// <list type="bullet">
+    /// <item>in reference ID order, saving the last one after each batch, so a restart carries on from there;</item>
+    /// <item>never to anyone this run already has an SMS log for, so nothing is sent twice after a crash;</item>
+    /// <item>at most CampaignRuns:MaxPerSecond messages a second, a few at a time;</item>
+    /// <item>stopping by itself (Halted) when the gateway says every following message would fail too.</item>
+    /// </list>
+    /// Pause and Stop take effect at the end of the current batch.
+    /// </summary>
+    public sealed class CampaignRunService : ICampaignRunService
+    {
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+        private readonly SidhContext _db;
+        private readonly ICampaignAudienceService _audience;
+        private readonly ISmsCampaignSender _sender;
+        private readonly IServiceScopeFactory _scopes;
+        private readonly IAuditService _audit;
+        private readonly CampaignRulesSettings _rules;
+        private readonly CampaignRunSettings _settings;
+        private readonly ILogger<CampaignRunService> _logger;
+
+        public CampaignRunService(
+            SidhContext db,
+            ICampaignAudienceService audience,
+            ISmsCampaignSender sender,
+            IServiceScopeFactory scopes,
+            IAuditService audit,
+            IOptions<CampaignRulesSettings> rules,
+            IOptions<CampaignRunSettings> settings,
+            ILogger<CampaignRunService> logger)
+        {
+            _db = db;
+            _audience = audience;
+            _sender = sender;
+            _scopes = scopes;
+            _audit = audit;
+            _rules = rules.Value;
+            _settings = settings.Value;
+            _logger = logger;
+        }
+
+        // ------------------------------------------------------------------ operator actions
+
+        public async Task<ServiceResult<CampaignRunResponse>> StartAsync(
+            int campaignId, ExecuteCampaignRequest request, int userId, CancellationToken cancellationToken = default)
+        {
+            Campaign? campaign = await _db.Campaigns.FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
+            if (campaign is null)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail("Campaign not found.", StatusCodes.Status404NotFound);
+            }
+
+            if (!CampaignStatus.CanSend(campaign.Status))
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(CampaignStatus.SendBlockedMessage(campaign.Status), StatusCodes.Status409Conflict);
+            }
+
+            if (CampaignBasis.RunBlockedReason(campaign.LawfulBasis, campaign.MessageClass, _rules.RequireLawfulBasis) is { } blocked)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(blocked, StatusCodes.Status409Conflict);
+            }
+
+            if (!string.Equals(campaign.Channel, CampaignChannel.Sms, StringComparison.OrdinalIgnoreCase))
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(
+                    "Background sending is available for SMS campaigns only.", StatusCodes.Status400BadRequest);
+            }
+
+            if (campaign.SmsTemplateId is null)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(
+                    "This SMS campaign has no template. Select an SMS template on the campaign first.", StatusCodes.Status400BadRequest);
+            }
+
+            if (await _sender.PlanAsync(campaign, cancellationToken) is null)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(
+                    "The campaign's SMS template has no active language version, so nothing can be sent.", StatusCodes.Status400BadRequest);
+            }
+
+            request.ReferenceIds = Clean(request.ReferenceIds);
+            if (!request.SelectAll && request.ReferenceIds.Count == 0)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(
+                    "Nobody is selected. Tick candidates, or choose Select all.", StatusCodes.Status400BadRequest);
+            }
+
+            if (request.SelectAll)
+            {
+                request.ReferenceIds = new List<string>();
+            }
+
+            request.Summary = false;
+
+            if (await _db.CampaignRuns.AsNoTracking().AnyAsync(
+                    r => r.CampaignId == campaignId && CampaignRunStatus.Active.Contains(r.Status), cancellationToken))
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(
+                    "This campaign is already being sent. Resume or stop that send first.", StatusCodes.Status409Conflict);
+            }
+
+            ResolvedAudience audience;
+            try
+            {
+                audience = await _audience.ResolveAsync(campaign, request, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not resolve the audience to start a run of campaign {CampaignId}.", campaignId);
+                return ServiceResult<CampaignRunResponse>.Fail("Could not read the candidate list.", StatusCodes.Status502BadGateway);
+            }
+
+            if (audience.Targets.Count == 0)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(audience.EmptyReason("send", "sent"), StatusCodes.Status400BadRequest);
+            }
+
+            long startLogId = await _db.Smslogs.AsNoTracking().MaxAsync(l => (long?)l.SmslogId, cancellationToken) ?? 0;
+            DateTime now = DateTime.UtcNow;
+            var run = new CampaignRun
+            {
+                CampaignId = campaignId,
+                Channel = campaign.Channel,
+                Status = CampaignRunStatus.Running,
+                Total = audience.Targets.Count,
+                ExcludedAlreadySent = audience.ExcludedAlreadySent,
+                ExcludedPending = audience.ExcludedPending,
+                ExcludedOptedOut = audience.OptedOut,
+                ExcludedWrongNumber = audience.ExcludedWrongNumber,
+                ExcludedResponded = audience.RespondedHere,
+                StartLogId = startLogId,
+                RequestJson = JsonSerializer.Serialize(request, Json),
+                StartedBy = userId,
+                CreatedDate = now,
+                UpdatedDate = now,
+            };
+
+            _db.CampaignRuns.Add(run);
+            campaign.Status = CampaignStatus.Running;
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex)
+            {
+                // Two starts at the same moment: the unique index lets one through.
+                _logger.LogWarning(ex, "A second run of campaign {CampaignId} was refused.", campaignId);
+                return ServiceResult<CampaignRunResponse>.Fail(
+                    "This campaign is already being sent. Resume or stop that send first.", StatusCodes.Status409Conflict);
+            }
+
+            await _audit.LogAsync(userId, "StartCampaignRun", nameof(CampaignRun), run.CampaignRunId.ToString(), cancellationToken);
+            _logger.LogInformation("Campaign {CampaignId}: run {RunId} started for {Total} candidate(s).", campaignId, run.CampaignRunId, run.Total);
+
+            return ServiceResult<CampaignRunResponse>.Ok(ToResponse(run),
+                $"Sending started for {run.Total:N0} candidate(s). It carries on in the background; you can close this page.");
+        }
+
+        public async Task<ServiceResult<CampaignRunResponse?>> GetCurrentAsync(int campaignId, CancellationToken cancellationToken = default)
+        {
+            CampaignRun? run = await _db.CampaignRuns.AsNoTracking()
+                .Where(r => r.CampaignId == campaignId)
+                .OrderByDescending(r => r.CampaignRunId)
+                .FirstOrDefaultAsync(cancellationToken);
+            return ServiceResult<CampaignRunResponse?>.Ok(run is null ? null : ToResponse(run));
+        }
+
+        public Task<ServiceResult<CampaignRunResponse>> PauseAsync(int campaignId, int runId, int userId, CancellationToken cancellationToken = default) =>
+            ChangeAsync(campaignId, runId, userId, "PauseCampaignRun", CampaignRunStatus.CanPause, run =>
+            {
+                run.Status = CampaignRunStatus.Paused;
+                return "Paused. Sending stops after the current batch; Resume carries on with those not yet sent.";
+            }, cancellationToken);
+
+        public Task<ServiceResult<CampaignRunResponse>> ResumeAsync(int campaignId, int runId, int userId, CancellationToken cancellationToken = default) =>
+            ChangeAsync(campaignId, runId, userId, "ResumeCampaignRun", CampaignRunStatus.CanResume, run =>
+            {
+                run.Status = CampaignRunStatus.Running;
+                run.StoppedReason = null;
+                run.LastError = null;
+                run.LeaseOwner = null;
+                run.LeaseUntil = null;
+                return "Resumed. Sending carries on with those not yet sent.";
+            }, cancellationToken);
+
+        public Task<ServiceResult<CampaignRunResponse>> StopAsync(int campaignId, int runId, int userId, CancellationToken cancellationToken = default) =>
+            ChangeAsync(campaignId, runId, userId, "StopCampaignRun", CampaignRunStatus.CanStop, run =>
+            {
+                run.Status = CampaignRunStatus.Stopped;
+                run.StoppedReason = "Stopped by an operator.";
+                run.FinishedDate = DateTime.UtcNow;
+                return "Stopped. Those already sent are held back if you send this campaign again.";
+            }, cancellationToken);
+
+        private async Task<ServiceResult<CampaignRunResponse>> ChangeAsync(
+            int campaignId, int runId, int userId, string auditAction, Func<string?, bool> allowed,
+            Func<CampaignRun, string> apply, CancellationToken cancellationToken)
+        {
+            CampaignRun? run = await _db.CampaignRuns
+                .FirstOrDefaultAsync(r => r.CampaignRunId == runId && r.CampaignId == campaignId, cancellationToken);
+            if (run is null)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail("That send was not found.", StatusCodes.Status404NotFound);
+            }
+
+            if (!allowed(run.Status))
+            {
+                return ServiceResult<CampaignRunResponse>.Fail($"This send is {run.Status}, so that is not possible now.", StatusCodes.Status409Conflict);
+            }
+
+            if (auditAction == "ResumeCampaignRun")
+            {
+                Campaign? campaign = await _db.Campaigns.AsNoTracking().FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
+                if (campaign is null || !CampaignStatus.CanSend(campaign.Status))
+                {
+                    return ServiceResult<CampaignRunResponse>.Fail(CampaignStatus.SendBlockedMessage(campaign?.Status), StatusCodes.Status409Conflict);
+                }
+            }
+
+            string message = apply(run);
+            run.UpdatedDate = DateTime.UtcNow;
+            await _db.SaveChangesAsync(cancellationToken);
+            await _audit.LogAsync(userId, auditAction, nameof(CampaignRun), runId.ToString(), cancellationToken);
+            return ServiceResult<CampaignRunResponse>.Ok(ToResponse(run), message);
+        }
+
+        // ------------------------------------------------------------------ worker
+
+        public async Task<int?> ClaimNextAsync(string owner, IReadOnlyCollection<int> skip, CancellationToken cancellationToken = default)
+        {
+            DateTime now = DateTime.UtcNow;
+            List<int> ids = await _db.CampaignRuns.AsNoTracking()
+                .Where(r => r.Status == CampaignRunStatus.Running && (r.LeaseUntil == null || r.LeaseUntil < now))
+                .OrderBy(r => r.CampaignRunId)
+                .Select(r => r.CampaignRunId)
+                .Take(10)
+                .ToListAsync(cancellationToken);
+
+            foreach (int id in ids.Where(i => !skip.Contains(i)))
+            {
+                // Only one server wins: the update matches only while nobody holds the run.
+                DateTime until = now + _settings.Lease;
+                int taken = await _db.CampaignRuns
+                    .Where(r => r.CampaignRunId == id && r.Status == CampaignRunStatus.Running && (r.LeaseUntil == null || r.LeaseUntil < now))
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.LeaseOwner, owner).SetProperty(r => r.LeaseUntil, until), cancellationToken);
+                if (taken == 1)
+                {
+                    return id;
+                }
+            }
+
+            return null;
+        }
+
+        public async Task ProcessAsync(int runId, string owner, CancellationToken stoppingToken)
+        {
+            try
+            {
+                await SendRunAsync(runId, owner, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                await ReleaseAsync(runId, owner, null);
+            }
+            catch (Exception ex)
+            {
+                // Recorded on the run for the page, and tried again a minute later (the lease is kept until then).
+                _logger.LogError(ex, "Run {RunId} met an error; it is tried again in a minute.", runId);
+                string error = Truncate($"Trying again in a minute after an error: {ex.Message}", 1000);
+                DateTime retryAt = DateTime.UtcNow.AddMinutes(1);
+                await _db.CampaignRuns
+                    .Where(r => r.CampaignRunId == runId && r.LeaseOwner == owner)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.LastError, error)
+                        .SetProperty(r => r.LeaseUntil, retryAt)
+                        .SetProperty(r => r.UpdatedDate, DateTime.UtcNow), CancellationToken.None);
+            }
+        }
+
+        private async Task SendRunAsync(int runId, string owner, CancellationToken stoppingToken)
+        {
+            CampaignRun? run = await _db.CampaignRuns.AsNoTracking().FirstOrDefaultAsync(r => r.CampaignRunId == runId, stoppingToken);
+            if (run is null || run.Status != CampaignRunStatus.Running)
+            {
+                await ReleaseAsync(runId, owner, null);
+                return;
+            }
+
+            Campaign? campaign = await _db.Campaigns.AsNoTracking().FirstOrDefaultAsync(c => c.CampaignId == run.CampaignId, stoppingToken);
+            if (campaign is null || !CampaignStatus.CanSend(campaign.Status))
+            {
+                await HaltAsync(runId, owner, CampaignStatus.SendBlockedMessage(campaign?.Status));
+                return;
+            }
+
+            SmsSendPlan? plan = await _sender.PlanAsync(campaign, stoppingToken);
+            if (plan is null)
+            {
+                await HaltAsync(runId, owner, "The campaign's SMS template has no active language version.");
+                return;
+            }
+
+            ExecuteCampaignRequest request = JsonSerializer.Deserialize<ExecuteCampaignRequest>(run.RequestJson, Json) ?? new ExecuteCampaignRequest();
+            ResolvedAudience audience = await _audience.ResolveAsync(campaign, request, stoppingToken);
+
+            // Everyone this run already has an SMS log for (sent or failed): never sent to again by this run.
+            var logged = await _db.Smslogs.AsNoTracking()
+                .Where(l => l.CampaignId == run.CampaignId && l.SmslogId > run.StartLogId)
+                .Select(l => new { l.ReferenceId, Sent = l.SentDate != null })
+                .ToListAsync(stoppingToken);
+            var handled = logged.Select(l => l.ReferenceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            List<SidhCandidate> queue = Queue(audience.Targets, handled, run.LastReferenceId);
+
+            // A resumed run counts sent and failed again from the logs (a batch cut short by a restart was sent but not
+            // counted), and the total grows if new candidates joined the audience meanwhile.
+            if (run.LastReferenceId is not null || logged.Count > 0)
+            {
+                int sent = logged.Count(l => l.Sent);
+                int failed = logged.Count - sent;
+                int total = Math.Max(run.Total, sent + failed + run.NotSent + queue.Count);
+                await _db.CampaignRuns.Where(r => r.CampaignRunId == runId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Sent, sent).SetProperty(r => r.Failed, failed)
+                        .SetProperty(r => r.Total, total), stoppingToken);
+            }
+
+            _logger.LogInformation("Run {RunId} (campaign {CampaignId}): {Count} candidate(s) to send.", runId, run.CampaignId, queue.Count);
+
+            var pacer = new SendPacer(_settings.MaxPerSecond);
+            int batchSize = _settings.EffectiveBatchSize;
+            for (int start = 0; start < queue.Count; start += batchSize)
+            {
+                // Pause, Stop, or a campaign stopped on its own page: noticed between batches.
+                string? status = await _db.CampaignRuns.AsNoTracking()
+                    .Where(r => r.CampaignRunId == runId).Select(r => r.Status).FirstOrDefaultAsync(stoppingToken);
+                if (status != CampaignRunStatus.Running)
+                {
+                    _logger.LogInformation("Run {RunId} is {Status}; the worker lets it go.", runId, status);
+                    await ReleaseAsync(runId, owner, null);
+                    return;
+                }
+
+                string? campaignStatus = await _db.Campaigns.AsNoTracking()
+                    .Where(c => c.CampaignId == run.CampaignId).Select(c => c.Status).FirstOrDefaultAsync(stoppingToken);
+                if (!CampaignStatus.CanSend(campaignStatus))
+                {
+                    await HaltAsync(runId, owner, CampaignStatus.SendBlockedMessage(campaignStatus));
+                    return;
+                }
+
+                List<SidhCandidate> batch = queue.GetRange(start, Math.Min(batchSize, queue.Count - start));
+                BatchResult result = await SendBatchAsync(plan, batch, request.ProviderId, run.StartedBy, pacer, stoppingToken);
+
+                // The cursor moves only past a batch sent in full; a batch cut short is picked up again (the SMS logs
+                // keep its sent part from going twice).
+                string? last = result.Complete ? batch[^1].ReferenceId : null;
+                DateTime now = DateTime.UtcNow;
+                DateTime until = now + _settings.Lease;
+                await _db.CampaignRuns.Where(r => r.CampaignRunId == runId)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(r => r.Sent, r => r.Sent + result.Sent)
+                        .SetProperty(r => r.Failed, r => r.Failed + result.Failed)
+                        .SetProperty(r => r.NotSent, r => r.NotSent + result.NotSent)
+                        .SetProperty(r => r.LastReferenceId, r => last ?? r.LastReferenceId)
+                        .SetProperty(r => r.LastError, (string?)null)
+                        .SetProperty(r => r.UpdatedDate, now)
+                        .SetProperty(r => r.LeaseUntil, until), CancellationToken.None);
+
+                if (result.HaltReason is not null)
+                {
+                    _logger.LogError("Run {RunId} (campaign {CampaignId}) halted: {Reason}", runId, run.CampaignId, result.HaltReason);
+                    await HaltAsync(runId, owner, result.HaltReason);
+                    return;
+                }
+
+                if (stoppingToken.IsCancellationRequested)
+                {
+                    await ReleaseAsync(runId, owner, null);
+                    return;
+                }
+            }
+
+            DateTime finished = DateTime.UtcNow;
+            await _db.CampaignRuns
+                .Where(r => r.CampaignRunId == runId && r.Status == CampaignRunStatus.Running)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, CampaignRunStatus.Completed)
+                    .SetProperty(r => r.FinishedDate, finished)
+                    .SetProperty(r => r.UpdatedDate, finished)
+                    .SetProperty(r => r.LeaseOwner, (string?)null)
+                    .SetProperty(r => r.LeaseUntil, (DateTime?)null), CancellationToken.None);
+            _logger.LogInformation("Run {RunId} (campaign {CampaignId}) completed.", runId, run.CampaignId);
+        }
+
+        private sealed record BatchResult(int Sent, int Failed, int NotSent, string? HaltReason, bool Complete);
+
+        /// <summary>
+        /// Sends one batch, a few at a time, each message in its own scope (its own database context). A halt stops new
+        /// messages from starting; those already started finish and are counted. A message once started is never cut off
+        /// part way (it could be sent and not logged), even when the server is shutting down.
+        /// </summary>
+        private async Task<BatchResult> SendBatchAsync(
+            SmsSendPlan plan, List<SidhCandidate> batch, int? providerId, int userId, SendPacer pacer, CancellationToken stoppingToken)
+        {
+            int sent = 0, failed = 0, notSent = 0, started = 0;
+            string? haltReason = null;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+
+            try
+            {
+                await Parallel.ForEachAsync(batch,
+                    new ParallelOptions { MaxDegreeOfParallelism = _settings.EffectiveParallelSends, CancellationToken = cts.Token },
+                    async (candidate, token) =>
+                    {
+                        await pacer.WaitAsync(token);
+                        if (token.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        Interlocked.Increment(ref started);
+                        await using AsyncServiceScope scope = _scopes.CreateAsyncScope();
+                        ISmsCampaignSender sender = scope.ServiceProvider.GetRequiredService<ISmsCampaignSender>();
+
+                        SmsSendOutcome outcome;
+                        try
+                        {
+                            outcome = await sender.SendAsync(plan, candidate, providerId, userId, CancellationToken.None);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "Sending to {ReferenceId} failed in campaign {CampaignId}.", candidate.ReferenceId, plan.CampaignId);
+                            outcome = new SmsSendOutcome(SmsSendOutcomeKind.NotSent, "Error while sending.");
+                        }
+
+                        switch (outcome.Kind)
+                        {
+                            case SmsSendOutcomeKind.Sent:
+                                Interlocked.Increment(ref sent);
+                                break;
+                            case SmsSendOutcomeKind.Failed:
+                                Interlocked.Increment(ref failed);
+                                break;
+                            case SmsSendOutcomeKind.NotSent:
+                                Interlocked.Increment(ref notSent);
+                                break;
+                            case SmsSendOutcomeKind.Halted:
+                                Interlocked.Increment(ref failed);
+                                Interlocked.CompareExchange(ref haltReason, outcome.Reason ?? "The SMS gateway refused to send.", null);
+                                cts.Cancel();
+                                break;
+                        }
+                    });
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                // A halt or a shutdown: the messages already started have finished and are counted above.
+            }
+
+            bool complete = haltReason is null && !cts.IsCancellationRequested && started == batch.Count;
+            return new BatchResult(sent, failed, notSent, haltReason, complete);
+        }
+
+        private async Task HaltAsync(int runId, string owner, string reason)
+        {
+            string text = Truncate(reason, 1000);
+            DateTime now = DateTime.UtcNow;
+            await _db.CampaignRuns
+                .Where(r => r.CampaignRunId == runId && r.Status == CampaignRunStatus.Running)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, CampaignRunStatus.Halted)
+                    .SetProperty(r => r.StoppedReason, text)
+                    .SetProperty(r => r.UpdatedDate, now), CancellationToken.None);
+            await ReleaseAsync(runId, owner, null);
+        }
+
+        private Task ReleaseAsync(int runId, string owner, DateTime? until) =>
+            _db.CampaignRuns
+                .Where(r => r.CampaignRunId == runId && r.LeaseOwner == owner)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.LeaseOwner, (string?)null).SetProperty(r => r.LeaseUntil, until), CancellationToken.None);
+
+        // ------------------------------------------------------------------ pure helpers (tested)
+
+        /// <summary>
+        /// Who is still to be sent: the audience in reference ID order, without those this run already logged, and
+        /// after the last reference ID of the last finished batch.
+        /// </summary>
+        public static List<SidhCandidate> Queue(IEnumerable<SidhCandidate> targets, IReadOnlySet<string> handled, string? lastReferenceId) =>
+            targets
+                .Where(c => !handled.Contains(c.ReferenceId)
+                            && (lastReferenceId is null || StringComparer.OrdinalIgnoreCase.Compare(c.ReferenceId, lastReferenceId) > 0))
+                .OrderBy(c => c.ReferenceId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        public static CampaignRunResponse ToResponse(CampaignRun run)
+        {
+            int done = run.Sent + run.Failed + run.NotSent;
+            int total = Math.Max(run.Total, done);
+            return new CampaignRunResponse
+            {
+                RunId = run.CampaignRunId,
+                CampaignId = run.CampaignId,
+                Channel = run.Channel,
+                Status = run.Status,
+                Total = total,
+                Sent = run.Sent,
+                Failed = run.Failed,
+                NotSent = run.NotSent,
+                Done = done,
+                Remaining = run.Status == CampaignRunStatus.Completed ? 0 : Math.Max(0, total - done),
+                Percent = run.Status == CampaignRunStatus.Completed ? 100 : total == 0 ? 0 : (int)Math.Floor(done * 100.0 / total),
+                ExcludedAlreadySent = run.ExcludedAlreadySent,
+                ExcludedPending = run.ExcludedPending,
+                ExcludedOptedOut = run.ExcludedOptedOut,
+                ExcludedWrongNumber = run.ExcludedWrongNumber,
+                ExcludedResponded = run.ExcludedResponded,
+                StoppedReason = run.StoppedReason,
+                LastError = run.LastError,
+                CreatedDate = Utc(run.CreatedDate),
+                UpdatedDate = Utc(run.UpdatedDate),
+                FinishedDate = run.FinishedDate is DateTime f ? Utc(f) : null,
+                IsActive = CampaignRunStatus.IsActive(run.Status),
+                CanPause = CampaignRunStatus.CanPause(run.Status),
+                CanResume = CampaignRunStatus.CanResume(run.Status),
+                CanStop = CampaignRunStatus.CanStop(run.Status),
+            };
+        }
+
+        private static List<string> Clean(List<string>? ids) =>
+            (ids ?? new List<string>())
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Select(r => r.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        /// <summary>Stored as UTC; marked so, so the browser shows it in local time.</summary>
+        private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+        private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max];
+    }
+
+    /// <summary>Spaces message starts evenly: at most <c>perSecond</c> a second across all parallel sends (0 = no limit).</summary>
+    public sealed class SendPacer
+    {
+        private readonly TimeSpan _interval;
+        private readonly object _gate = new();
+        private DateTime _next = DateTime.MinValue;
+
+        public SendPacer(double perSecond)
+        {
+            _interval = perSecond > 0 ? TimeSpan.FromSeconds(1 / perSecond) : TimeSpan.Zero;
+        }
+
+        /// <summary>How long the caller must wait for its turn, reserving the turn. Exposed for tests.</summary>
+        public TimeSpan Reserve(DateTime now)
+        {
+            if (_interval == TimeSpan.Zero)
+            {
+                return TimeSpan.Zero;
+            }
+
+            lock (_gate)
+            {
+                if (_next < now)
+                {
+                    _next = now;
+                }
+
+                TimeSpan wait = _next - now;
+                _next += _interval;
+                return wait;
+            }
+        }
+
+        public async Task WaitAsync(CancellationToken cancellationToken)
+        {
+            TimeSpan wait = Reserve(DateTime.UtcNow);
+            if (wait > TimeSpan.Zero)
+            {
+                try
+                {
+                    await Task.Delay(wait, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The caller checks the token.
+                }
+            }
+        }
+    }
+}

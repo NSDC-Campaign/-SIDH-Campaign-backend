@@ -63,8 +63,14 @@ namespace SIDH_Api.Controllers
             return ToActionResult(result);
         }
 
+        /// <summary>
+        /// Open to a caller whose access token has run out: the refresh token in the body is what identifies the session
+        /// to end (see AuthService.LogoutAsync). A valid access token, when sent, still identifies the user as before.
+        /// Not on the 5-a-minute sign-in limit, which an office sharing one address would use up by signing out; the
+        /// general limit still applies, and the answer is the same whether or not the token matched anything.
+        /// </summary>
         [HttpPost("logout")]
-        [Authorize]
+        [AllowAnonymous]
         public async Task<IActionResult> Logout([FromBody] RefreshTokenRequest? request)
         {
             ServiceResult<string> result = await _authService.LogoutAsync(GetUserId(), request?.RefreshToken);

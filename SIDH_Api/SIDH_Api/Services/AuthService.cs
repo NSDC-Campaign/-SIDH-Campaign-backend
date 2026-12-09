@@ -119,6 +119,14 @@ namespace SIDH_Api.Services
                 await _audit.LogAsync(user.UserId, "Login", nameof(User), user.UserId.ToString());
                 return ServiceResult<LoginResponse>.Ok(response, "Login successful.");
             }
+            catch (Exception ex) when (SqlRetryStrategy.IsUnavailable(ex))
+            {
+                // The database did not answer in time, even after the retries. Not the user's credentials: say so, so
+                // nobody resets a correct password, and answer 503 so the app reads it as "try again".
+                _logger.LogError(ex, "Login for {UserName} failed: the database could not be reached.", request.UserName);
+                return ServiceResult<LoginResponse>.Fail(
+                    "The service is busy right now. Please try again in a moment.", StatusCodes.Status503ServiceUnavailable);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during login for {UserName}", request.UserName);
@@ -388,6 +396,22 @@ namespace SIDH_Api.Services
                 return ServiceResult<LoginResponse>.Fail("Refresh token has expired.", StatusCodes.Status401Unauthorized);
             }
 
+            // Idle timeout. The request filter (SessionValidator) only sees a session while its 15-minute access token
+            // is still valid; after that the next step is always this refresh, so without the same check here a session
+            // left alone for a day would simply be renewed. Activity is any call to the API (a push in progress keeps
+            // the session alive), recorded on the row at most once a minute.
+            DateTime lastSeen = stored.LastActivityAt ?? stored.CreatedAt ?? DateTime.UtcNow;
+            if (DateTime.UtcNow - lastSeen > TimeSpan.FromMinutes(IdleMinutes))
+            {
+                stored.IsActive = false;
+                stored.RevokedReason = "IdleTimeout";
+                _sessions.RevokeToken(stored.TokenId);
+                await _db.SaveChangesAsync();
+                _logger.LogInformation("Refresh refused for user {UserId}: session idle for {Minutes} minute(s).",
+                    stored.UserId, (int)(DateTime.UtcNow - lastSeen).TotalMinutes);
+                return ServiceResult<LoginResponse>.Fail("Your session expired. Please sign in again.", StatusCodes.Status401Unauthorized);
+            }
+
             User? user = await _db.Users
                 .Include(u => u.Roles)
                 .FirstOrDefaultAsync(u => u.UserId == stored.UserId);
@@ -428,10 +452,23 @@ namespace SIDH_Api.Services
         }
 
         // --------------------------------------------------------------- Logout
+        /// <summary>
+        /// Ends the session. Works without a valid access token: the refresh token alone may end its own session (whoever
+        /// holds it could use it, so letting them close it gives nothing away), which means signing out still works, and
+        /// at once, after the 15-minute access token has run out. With neither, there is nothing to end.
+        /// </summary>
         public async Task<ServiceResult<string>> LogoutAsync(int userId, string? refreshToken)
         {
-            IQueryable<Refreshtoken> query = _db.Refreshtokens
-                .Where(t => t.UserId == userId && t.IsActive == true);
+            if (userId <= 0 && string.IsNullOrWhiteSpace(refreshToken))
+            {
+                return ServiceResult<string>.Ok("Logged out.", "Logged out.");
+            }
+
+            IQueryable<Refreshtoken> query = _db.Refreshtokens.Where(t => t.IsActive == true);
+            if (userId > 0)
+            {
+                query = query.Where(t => t.UserId == userId);
+            }
 
             if (!string.IsNullOrWhiteSpace(refreshToken))
             {
@@ -454,10 +491,20 @@ namespace SIDH_Api.Services
                 _sessions.RevokeToken(token.TokenId);
             }
 
+            if (tokens.Count == 0 && userId <= 0)
+            {
+                // An unknown or already-closed token: nothing changed, nothing to record.
+                return ServiceResult<string>.Ok("Logged out.", "Logged out.");
+            }
+
             await _db.SaveChangesAsync();
-            await _audit.LogAsync(userId, "Logout", nameof(User), userId.ToString());
+            int auditUserId = userId > 0 ? userId : tokens[0].UserId;
+            await _audit.LogAsync(auditUserId, "Logout", nameof(User), auditUserId.ToString());
             return ServiceResult<string>.Ok("Logged out.", "Logged out.");
         }
+
+        /// <summary>Minutes without any call to the API after which a session ends (Jwt:IdleTimeoutMinutes, 60 if unset).</summary>
+        private int IdleMinutes => _jwt.IdleTimeoutMinutes > 0 ? _jwt.IdleTimeoutMinutes : 60;
 
         // ------------------------------------------------------- Change password
         public async Task<ServiceResult<string>> ChangePasswordAsync(int userId, ChangePasswordRequest request)
@@ -668,6 +715,7 @@ namespace SIDH_Api.Services
                 AccessToken = accessToken,
                 RefreshToken = refreshToken,
                 AccessTokenExpiresAt = accessExpires,
+                IdleTimeoutMinutes = IdleMinutes,
                 UserId = user.UserId,
                 UserName = user.UserName,
                 FullName = user.FullName,

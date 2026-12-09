@@ -20,7 +20,7 @@ namespace SIDH_Api.DTOs.Campaigns
         /// <summary>Bare link for the candidate — submissions default to SubmittedBy=Candidate.</summary>
         public string CandidateUrl { get; set; } = string.Empty;
 
-        /// <summary>Same link with agent markers — submissions record SubmittedBy=OzonetelAgent.</summary>
+        /// <summary>Same link with agent markers — submissions record SubmittedBy=Agent.</summary>
         public string AgentUrl { get; set; } = string.Empty;
     }
 }

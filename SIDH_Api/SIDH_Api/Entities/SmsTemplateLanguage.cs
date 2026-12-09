@@ -17,5 +17,11 @@ public partial class SmsTemplateLanguage
 
     public bool IsActive { get; set; }
 
+    /// <summary>
+    /// The gateway's name for the DLT-approved template of this language (Tata Tele sends templates by name). Each
+    /// language is a separate DLT template, so each variant carries its own name (Scripts/2026-12-03_SmsTemplateProviderName.sql).
+    /// </summary>
+    public string? ProviderTemplateName { get; set; }
+
     public virtual SmsTemplateMaster Template { get; set; } = null!;
 }

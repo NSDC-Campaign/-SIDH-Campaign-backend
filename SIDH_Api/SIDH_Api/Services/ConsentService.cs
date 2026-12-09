@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Consent;
 using SIDH_Api.Entities;
@@ -162,25 +163,31 @@ namespace SIDH_Api.Services
                 return 0;
             }
 
-            await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
-            try
+            // Run as one unit through the retry strategy: a brief database fault retries the whole transaction. Nothing
+            // here is tracked by EF, so a retry starts clean.
+            IExecutionStrategy strategy = _db.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
             {
-                await _db.Database.ExecuteSqlRawAsync("EXEC sp_set_session_context N'consent_delete', 1", cancellationToken);
-                int deleted = await _db.ConsentRecords.Where(c => ids.Contains(c.ConsentId)).ExecuteDeleteAsync(cancellationToken);
-                await tx.CommitAsync(cancellationToken);
-                return deleted;
-            }
-            finally
-            {
+                await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
                 try
                 {
-                    await _db.Database.ExecuteSqlRawAsync("EXEC sp_set_session_context N'consent_delete', 0", CancellationToken.None);
+                    await _db.Database.ExecuteSqlRawAsync("EXEC sp_set_session_context N'consent_delete', 1", cancellationToken);
+                    int deleted = await _db.ConsentRecords.Where(c => ids.Contains(c.ConsentId)).ExecuteDeleteAsync(cancellationToken);
+                    await tx.CommitAsync(cancellationToken);
+                    return deleted;
                 }
-                catch (Exception ex)
+                finally
                 {
-                    _logger.LogWarning(ex, "Could not clear the consent_delete session flag; the connection will be reset when it is returned to the pool.");
+                    try
+                    {
+                        await _db.Database.ExecuteSqlRawAsync("EXEC sp_set_session_context N'consent_delete', 0", CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Could not clear the consent_delete session flag; the connection will be reset when it is returned to the pool.");
+                    }
                 }
-            }
+            });
         }
 
         private static string? Clip(string? value, int max)

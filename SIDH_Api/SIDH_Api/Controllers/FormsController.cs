@@ -60,6 +60,39 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await _formService.GetByTokenAsync(token, cancellationToken));
         }
 
+        /// <summary>
+        /// Counts a form link being opened, and on what kind of device. Called by form-open.js, a small script the form
+        /// page loads before anything else, as an image request so that it also works on keypad-phone browsers that cannot
+        /// run the form itself. Always answers with the same blank image, whether or not the link was valid.
+        /// c = the link value, w / h = screen width and height, t = 1 when the screen is a touch screen.
+        /// </summary>
+        [HttpGet("open")]
+        [AllowAnonymous]
+        public async Task<IActionResult> RecordOpen(
+            [FromQuery(Name = "c")] string? code,
+            [FromQuery(Name = "w")] int? screenWidth,
+            [FromQuery(Name = "h")] int? screenHeight,
+            [FromQuery(Name = "t")] int? touch,
+            CancellationToken cancellationToken)
+        {
+            if (!string.IsNullOrWhiteSpace(code))
+            {
+                await _formService.RecordOpenAsync(
+                    code.Trim(),
+                    Request.Headers.UserAgent.ToString(),
+                    screenWidth is > 0 and < 20000 ? screenWidth : null,
+                    screenHeight is > 0 and < 20000 ? screenHeight : null,
+                    touch is null ? null : touch == 1,
+                    cancellationToken);
+            }
+
+            Response.Headers.CacheControl = "no-store";
+            return File(BlankGif, "image/gif");
+        }
+
+        /// <summary>A transparent 1×1 GIF.</summary>
+        private static readonly byte[] BlankGif = Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+
         /// <summary>"Do not contact me": the person withdraws from their own form link.</summary>
         [HttpPost("token/{token}/opt-out")]
         [AllowAnonymous]

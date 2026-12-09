@@ -23,6 +23,13 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await _stateService.GetStatesAsync(cancellationToken));
         }
 
+        /// <summary>Languages a campaign can target, each with its states.</summary>
+        [HttpGet("languages")]
+        public async Task<IActionResult> GetLanguages(CancellationToken cancellationToken)
+        {
+            return ToActionResult(await _stateService.GetLanguagesAsync(cancellationToken));
+        }
+
         private IActionResult ToActionResult<T>(ServiceResult<T> result) =>
             StatusCode(result.StatusCode, new { success = result.Success, message = result.Message, data = result.Data });
     }

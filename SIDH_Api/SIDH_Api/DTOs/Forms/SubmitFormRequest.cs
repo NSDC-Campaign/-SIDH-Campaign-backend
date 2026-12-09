@@ -32,17 +32,17 @@ namespace SIDH_Api.DTOs.Forms
         public string? Disposition { get; set; }
 
         /// <summary>
-        /// Submission source marker from the URL ("agent" when an Ozonetel agent
+        /// Submission source marker from the URL ("agent" when a call-centre agent
         /// opened the agent variant of the link). Anything else → Candidate.
         /// </summary>
         [StringLength(20)]
         public string? Source { get; set; }
 
-        /// <summary>Ozonetel agent identifier, when the agent link carried one.</summary>
+        /// <summary>The dialer's agent identifier, when the agent link carried one.</summary>
         [StringLength(100)]
         public string? AgentId { get; set; }
 
-        /// <summary>Ozonetel call id (UCID), when the agent link carried one.</summary>
+        /// <summary>The dialer's call id, when the agent link carried one.</summary>
         [StringLength(100)]
         public string? CallId { get; set; }
 

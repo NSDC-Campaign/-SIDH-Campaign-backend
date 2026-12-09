@@ -15,7 +15,7 @@ namespace SIDH_Api.Interfaces
 
         /// <summary>
         /// Generates per-candidate encoded form links for a campaign WITHOUT sending
-        /// anything — for handing to an external campaign operator (e.g. Ozonetel).
+        /// anything — for handing to an external campaign operator.
         /// Creates/reuses the secure recipient for each candidate so submissions and
         /// completion analytics work exactly as they do for sent campaigns.
         /// </summary>

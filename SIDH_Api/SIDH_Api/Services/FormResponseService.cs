@@ -94,6 +94,7 @@ namespace SIDH_Api.Services
                     r.SubmittedBy,
                     r.Disposition,
                     r.AgentId,
+                    r.UserAgent,
                     r.Language,
                     r.StateId,
                     StateName = r.State != null ? r.State.StateName : null,
@@ -121,6 +122,7 @@ namespace SIDH_Api.Services
                     ? ResponseDisposition.Completed
                     : h.Disposition,
                 AgentId = h.AgentId,
+                Device = DeviceGroup.OfSubmission(h.SubmittedBy, h.UserAgent),
                 Language = h.Language,
                 StateId = h.StateId,
                 StateName = h.StateName,
@@ -207,6 +209,53 @@ namespace SIDH_Api.Services
                 .OrderBy(f => f.Field)
                 .ToList();
 
+            // Device used, for the matching submissions the candidates filled themselves.
+            var bySummary = await matchingQuery
+                .Where(r => r.SubmittedBy == null || r.SubmittedBy == "Candidate")
+                .GroupBy(r => r.UserAgent)
+                .Select(g => new { Summary = g.Key, Count = g.Count() })
+                .ToListAsync(cancellationToken);
+            List<FieldValueCount> submittedByDevice = DeviceGroup.Tally(bySummary.Select(x => (x.Summary, (long)x.Count)))
+                .Select(x => new FieldValueCount { Value = x.Group, Count = (int)x.Count })
+                .ToList();
+
+            // Link opens for this form's campaigns, by device.
+            IQueryable<FormOpen> opens = _db.FormOpens.AsNoTracking().Where(o => o.Campaign.FormId == formId);
+            if (request.CampaignId is int ocid)
+            {
+                opens = opens.Where(o => o.CampaignId == ocid);
+            }
+
+            if (request.FromDate is DateTime ofrom)
+            {
+                opens = opens.Where(o => o.LastOpenedDate >= ofrom);
+            }
+
+            if (request.ToDate is DateTime oto)
+            {
+                opens = opens.Where(o => o.FirstOpenedDate <= oto);
+            }
+
+            // Empty until Scripts/2026-12-09_FormOpens.sql has been run (208 = table not found).
+            List<(string Group, long Count)> openRows;
+            try
+            {
+                openRows = (await opens
+                    .GroupBy(o => o.DeviceGroup)
+                    .Select(g => new { Group = g.Key, Count = g.Count() })
+                    .ToListAsync(cancellationToken))
+                    .Select(x => (x.Group, (long)x.Count))
+                    .ToList();
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 208)
+            {
+                openRows = new();
+            }
+
+            List<FieldValueCount> openedByDevice = DeviceGroup.Order(openRows)
+                .Select(x => new FieldValueCount { Value = x.Group, Count = (int)x.Count })
+                .ToList();
+
             return ServiceResult<FormResponseStats>.Ok(new FormResponseStats
             {
                 FormId = formId,
@@ -217,6 +266,8 @@ namespace SIDH_Api.Services
                 Matching = matching,
                 CompletionRate = sent > 0 ? (double)submitted / sent : 0d,
                 Fields = fields,
+                SubmittedByDevice = submittedByDevice,
+                OpenedByDevice = openedByDevice,
             });
         }
 
@@ -284,6 +335,12 @@ namespace SIDH_Api.Services
             if (!string.IsNullOrWhiteSpace(request.SubmittedBy))
             {
                 string source = request.SubmittedBy.Trim();
+                // "OzonetelAgent" was the agent value until 2026-12-09 (see Scripts/2026-12-09_RemoveOzonetelNames.sql).
+                if (string.Equals(source, "OzonetelAgent", StringComparison.OrdinalIgnoreCase))
+                {
+                    source = "Agent";
+                }
+
                 // Legacy rows (null) predate the column and are candidate submissions.
                 query = string.Equals(source, "Candidate", StringComparison.OrdinalIgnoreCase)
                     ? query.Where(r => r.SubmittedBy == null || r.SubmittedBy == "Candidate")

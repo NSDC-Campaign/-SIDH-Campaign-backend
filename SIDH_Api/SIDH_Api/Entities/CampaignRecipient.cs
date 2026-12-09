@@ -17,10 +17,10 @@ public partial class CampaignRecipient
     public string? Language { get; set; }
 
     /// <summary>
-    /// The encoded form-link value actually handed to Ozonetel for this candidate,
+    /// The encoded form-link value actually handed out for this candidate (dialer or message),
     /// as produced by <c>IFormLinkProtector.Protect</c>. The public URL is composed
-    /// at read time as {App:PublicBaseUrl}/form/{FormLinkCode}; Ozonetel prepends
-    /// the domain themselves, so the code is the whole value that left this system.
+    /// at read time as {App:PublicBaseUrl}/form/{FormLinkCode}, the same full link the
+    /// dialer and the messages carry, so the code is all that needs keeping.
     ///
     /// It must be stored, not recomputed: Protect() uses a fresh random nonce per
     /// call, so re-minting yields a different (equally valid) string that is NOT

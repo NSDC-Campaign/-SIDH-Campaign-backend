@@ -35,7 +35,7 @@
       SMSLogs, WhatsAppLogs               Refreshtoken (nobody is logged out)
       IVRSLogs, DialerCalls               AuditLogs for users/forms/templates
       NumberFlags (wrong numbers)         DeletionLogs (retention/erasure history)
-      OzonetelUploads (dialer pushes)     ContactSuppressions, unless asked (below)
+      DialerUploads (dialer pushes)       ContactSuppressions, unless asked (below)
       Lifted legal holds on campaigns
       AuditLogs for campaign activity
 
@@ -79,7 +79,7 @@ SELECT 'BEFORE' AS Stage,
        (SELECT COUNT(*) FROM dbo.IVRSLogs)             AS IvrsLogs,
        (SELECT COUNT(*) FROM dbo.DialerCalls)          AS DialerCalls,
        (SELECT COUNT(*) FROM dbo.NumberFlags)          AS NumberFlags,
-       (SELECT COUNT(*) FROM dbo.OzonetelUploads)      AS DialerUploads,
+       (SELECT COUNT(*) FROM dbo.DialerUploads)      AS DialerUploads,
        (SELECT COUNT(*) FROM dbo.ContactSuppressions)  AS DoNotContact,
        (SELECT COUNT(*) FROM dbo.Forms)                AS Forms_Kept,
        (SELECT COUNT(*) FROM dbo.AuditLogs)            AS AuditLogs;
@@ -100,12 +100,13 @@ DELETE FROM dbo.FormResponses;
 
 DELETE FROM dbo.CampaignRecipients;
 DELETE FROM dbo.CampaignStates;
-DELETE FROM dbo.OzonetelUploads;
+DELETE FROM dbo.DialerUploads;
 DELETE FROM dbo.SMSLogs;
 DELETE FROM dbo.WhatsAppLogs;
 DELETE FROM dbo.IVRSLogs;
 DELETE FROM dbo.DialerCalls;
 DELETE FROM dbo.NumberFlags;
+IF OBJECT_ID('dbo.FormOpens', 'U') IS NOT NULL DELETE FROM dbo.FormOpens;   -- link opens by device (2026-12-09)
 DELETE FROM dbo.LegalHolds WHERE CampaignId IS NOT NULL;   -- only lifted ones can exist here (checked above)
 
 IF @AlsoClearDoNotContact = 1
@@ -124,7 +125,7 @@ DELETE FROM dbo.Campaigns;
 -- the security audit trail survives.
 DELETE FROM dbo.AuditLogs
 WHERE EntityName IN ('Campaign', 'CampaignRecipient', 'FormResponse', 'ResponseCorrection', 'ConsentRecord',
-                     'Smslog', 'WhatsAppLog', 'Ivrslog', 'DialerCall', 'NumberFlag', 'OzonetelUpload')
+                     'Smslog', 'WhatsAppLog', 'Ivrslog', 'DialerCall', 'NumberFlag')
    OR (@AlsoClearDoNotContact = 1 AND EntityName = 'ContactSuppression');
 
 -- After -----------------------------------------------------------------
@@ -140,7 +141,7 @@ SELECT 'AFTER' AS Stage,
        (SELECT COUNT(*) FROM dbo.IVRSLogs)             AS IvrsLogs,
        (SELECT COUNT(*) FROM dbo.DialerCalls)          AS DialerCalls,
        (SELECT COUNT(*) FROM dbo.NumberFlags)          AS NumberFlags,
-       (SELECT COUNT(*) FROM dbo.OzonetelUploads)      AS DialerUploads,
+       (SELECT COUNT(*) FROM dbo.DialerUploads)      AS DialerUploads,
        (SELECT COUNT(*) FROM dbo.ContactSuppressions)  AS DoNotContact,
        (SELECT COUNT(*) FROM dbo.Forms)                AS Forms_Kept,
        (SELECT COUNT(*) FROM dbo.AuditLogs)            AS AuditLogs;
@@ -181,5 +182,5 @@ DBCC CHECKIDENT ('dbo.WhatsAppLogs',        RESEED, 0);
 DBCC CHECKIDENT ('dbo.IVRSLogs',            RESEED, 0);
 DBCC CHECKIDENT ('dbo.DialerCalls',         RESEED, 0);
 DBCC CHECKIDENT ('dbo.NumberFlags',         RESEED, 0);
-DBCC CHECKIDENT ('dbo.OzonetelUploads',     RESEED, 0);
+DBCC CHECKIDENT ('dbo.DialerUploads',     RESEED, 0);
 */

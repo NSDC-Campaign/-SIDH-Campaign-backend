@@ -91,7 +91,7 @@ namespace SIDH_Api.Tests
                 .Returns(ServiceResult<PagedResult<CampaignRecipientResponse>>.Ok(
                     new PagedResult<CampaignRecipientResponse>(new List<CampaignRecipientResponse>(), 1, 20, 2)));
             var controller = new CampaignsController(
-                campaigns, Substitute.For<ICampaignExecutionService>(), Substitute.For<IOzonetelCampaignService>(),
+                campaigns, Substitute.For<ICampaignExecutionService>(), Substitute.For<IDialerPushService>(),
                 Substitute.For<ICampaignAudienceService>(), audit,
                 Substitute.For<SIDH_Api.Integrations.Smartflo.IDialerCampaignDirectory>()) { ControllerContext = ContextFor("5") };
 

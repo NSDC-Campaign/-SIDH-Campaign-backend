@@ -25,7 +25,7 @@ public partial class FormResponse
 
     public string? UserAgent { get; set; }
 
-    /// <summary>"Candidate" (self-service) or "OzonetelAgent" (agent-assisted). Null = legacy rows (Candidate).</summary>
+    /// <summary>"Candidate" (self-service) or "Agent" (agent-assisted). Null = legacy rows (Candidate).</summary>
     public string? SubmittedBy { get; set; }
 
     /// <summary>

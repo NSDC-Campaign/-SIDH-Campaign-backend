@@ -4,21 +4,21 @@ using System.Collections.Generic;
 namespace SIDH_Api.Entities;
 
 /// <summary>
-/// One bulk-data push of a campaign's candidates to an Ozonetel outbound campaign.
-/// Ozonetel's upload API is asynchronous: the push returns a TransactionId
-/// immediately and the processed/failed counts arrive later on our callback, so a
-/// row starts as "Queued" and is completed by the webhook. Stores no candidate PII.
+/// One batch of a campaign's candidates pushed to the call dialer (Tata Smartflo).
+/// The dialer answers each upload at once, so a row is "Completed" or "Failed" when written ("Queued" appears only on
+/// old rows from the earlier dialer, which reported back later). Stores no candidate PII. Table renamed from
+/// OzonetelUploads on 2026-12-09.
 /// </summary>
-public partial class OzonetelUpload
+public partial class DialerUpload
 {
     public long UploadId { get; set; }
 
     public int CampaignId { get; set; }
 
-    /// <summary>The Ozonetel-side outbound campaign this batch was pushed into.</summary>
-    public string OzonetelCampaignName { get; set; } = null!;
+    /// <summary>The dialer-side campaign this batch was pushed into.</summary>
+    public string DialerCampaignName { get; set; } = null!;
 
-    /// <summary>Ozonetel's transaction id for the batch — the key their callback reports against.</summary>
+    /// <summary>The dialer's id for the batch (Smartflo's batch id).</summary>
     public string? TransactionId { get; set; }
 
     /// <summary>Queued / Completed / Failed.</summary>
@@ -31,7 +31,7 @@ public partial class OzonetelUpload
 
     public int? NumbersNotProcessed { get; set; }
 
-    /// <summary>Pre-signed URL of Ozonetel's failed-rows file (valid ~24h), when reported.</summary>
+    /// <summary>Link to the dialer's failed-rows file, when it gives one.</summary>
     public string? FailedFilePath { get; set; }
 
     /// <summary>Provider or transport error, when the push or processing failed.</summary>

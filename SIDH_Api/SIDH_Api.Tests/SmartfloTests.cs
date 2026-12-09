@@ -178,7 +178,6 @@ namespace SIDH_Api.Tests
             Assert.True(result.Success);
             Assert.Equal("b-9", result.TransactionId);
             // Smartflo never reports back on a batch, so even with a batch id the upload is complete at once (not "Queued").
-            Assert.False(result.CompletesLater);
             Assert.Contains("attached to dialer campaign dialer-9", result.Note);
             Assert.DoesNotContain(handler.Calls, c => c.Path == "/v1/broadcast/list");      // the list already existed: not created again
             Assert.DoesNotContain(handler.Calls, c => c.Method == HttpMethod.Put);          // the campaign could not be read (404 here), so it is not changed
@@ -229,7 +228,6 @@ namespace SIDH_Api.Tests
             DialerUploadResult result = await client.UploadBatchAsync(Batch());
 
             Assert.True(result.Success);
-            Assert.False(result.CompletesLater);
             var create = handler.Calls.Single(c => c.Path == "/v1/broadcast/list");
             using JsonDocument doc = JsonDocument.Parse(create.Body);
             Assert.Equal("SIDHC77", doc.RootElement.GetProperty("name").GetString());
@@ -815,15 +813,6 @@ namespace SIDH_Api.Tests
         // ------------------------------------------------------------------ wiring
 
         [Fact]
-        public void Smartflo_is_the_default_dialer_and_Ozonetel_only_when_asked_for()
-        {
-            Assert.Equal(DialerSettings.Smartflo, new DialerSettings().Provider);
-            Assert.True(new DialerSettings().UsesSmartflo);
-            Assert.True(new DialerSettings { Provider = "smartflo" }.UsesSmartflo);
-            Assert.False(new DialerSettings { Provider = "Ozonetel" }.UsesSmartflo);
-        }
-
-        [Fact]
         public void The_webhook_is_anonymous_but_listed_as_exempt_from_the_role_table_and_has_a_secret_to_check()
         {
             Assert.Contains("SmartfloWebhook", RoleAccessConvention.Exempt);
@@ -834,7 +823,7 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
-        public void The_shipped_settings_use_Smartflo_and_carry_no_Smartflo_credentials()
+        public void The_shipped_settings_carry_no_Smartflo_credentials()
         {
             string? dir = AppContext.BaseDirectory;
             while (dir is not null && !File.Exists(Path.Combine(dir, "SIDH_Api", "appsettings.json")))
@@ -847,8 +836,6 @@ namespace SIDH_Api.Tests
                 File.ReadAllText(Path.Combine(dir!, "SIDH_Api", "appsettings.json")),
                 new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
-            // Ozonetel is no longer used for the dialer; Smartflo is the shipped default.
-            Assert.Equal("Smartflo", doc.RootElement.GetProperty("Dialer").GetProperty("Provider").GetString());
             JsonElement smartflo = doc.RootElement.GetProperty("Smartflo");
             foreach (string secret in new[] { "ApiToken", "Email", "Password", "WebhookSecret" })
             {

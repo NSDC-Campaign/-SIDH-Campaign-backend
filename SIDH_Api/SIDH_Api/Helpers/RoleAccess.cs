@@ -240,8 +240,9 @@ namespace SIDH_Api.Helpers
             "Tracking",        // candidate-facing, authorised by the link token
             "MetaWebhook",     // provider callbacks, authorised by their own secret or signature
             "Msg91Webhook",
-            "OzonetelWebhook",
             "SmartfloWebhook",  // call events from the Smartflo dialer, authorised by a shared secret
+            "TataSmsWebhook",   // SMS delivery callbacks from Tata Tele, authorised by a shared secret
+            "TataWhatsAppWebhook", // WhatsApp status callbacks and replies from Tata Tele, authorised by a shared secret
         };
 
         private static readonly HashSet<string> ReadMethods = new(StringComparer.OrdinalIgnoreCase) { "GET", "HEAD", "OPTIONS" };

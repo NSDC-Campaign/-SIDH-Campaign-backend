@@ -19,7 +19,7 @@ namespace SIDH_Api.DTOs.Forms
         /// <summary>True when this token's form has already been submitted — the app shows a thank-you instead of the form.</summary>
         public bool AlreadySubmitted { get; set; }
 
-        /// <summary>True when this is the agent variant of the link (an Ozonetel agent fills the form during a call). Decided by the server from the sealed link.</summary>
+        /// <summary>True when this is the agent variant of the link (a call-centre agent fills the form during a call). Decided by the server from the sealed link.</summary>
         public bool IsAgentLink { get; set; }
 
         /// <summary>

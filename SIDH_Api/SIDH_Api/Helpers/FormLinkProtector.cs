@@ -10,8 +10,8 @@ namespace SIDH_Api.Helpers
     /// <summary>
     /// AES-256-GCM implementation of <see cref="IFormLinkProtector"/>. Envelope
     /// layout is nonce(12) || tag(16) || ciphertext, Base32-encoded (RFC 4648, no
-    /// padding) so the value is strictly alphanumeric — Ozonetel substitutes it
-    /// into outbound messages and accepts nothing else there.
+    /// padding) so the value is strictly alphanumeric — some messaging and dialer systems substitute it
+    /// into outbound messages and accept nothing else there.
     ///
     /// The key comes from App:LinkEncryptionKey — a fixed, config-supplied key
     /// (rather than ASP.NET Data Protection's machine store) so previously issued

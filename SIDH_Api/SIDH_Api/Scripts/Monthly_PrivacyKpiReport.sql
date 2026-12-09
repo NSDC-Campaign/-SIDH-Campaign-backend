@@ -44,13 +44,13 @@ PRINT '=== K4. Activity that sends or changes data';
 SELECT Action, COUNT(*) AS Events
 FROM AuditLogs
 WHERE CreatedDate >= @From AND CreatedDate < @To
-  AND Action IN ('CreateCampaign','UpdateCampaign','DeleteCampaign','ExecuteCampaign','GenerateFormLinks','PushCampaignToOzonetel',
+  AND Action IN ('CreateCampaign','UpdateCampaign','DeleteCampaign','ExecuteCampaign','GenerateFormLinks','PushCampaignToOzonetel','PushCampaignToDialer',
                  'UploadForm','UpdateForm','DeleteForm','SendSms','SendBulkSms','SendWhatsApp')
 GROUP BY Action ORDER BY Action;
 
 PRINT '=== K5. Volume: form submissions in the period';
 SELECT COUNT(*) AS Submissions,
-       SUM(CASE WHEN SubmittedBy = 'OzonetelAgent' THEN 1 ELSE 0 END) AS ByAgent,
+       SUM(CASE WHEN SubmittedBy IN ('Agent', 'OzonetelAgent') THEN 1 ELSE 0 END) AS ByAgent,
        SUM(CASE WHEN SubmittedBy = 'Candidate' THEN 1 ELSE 0 END) AS ByCandidate
 FROM FormResponses WHERE SubmittedDate >= @From AND SubmittedDate < @To;
 

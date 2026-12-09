@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Common;
 using SIDH_Api.DTOs.Sms;
@@ -18,6 +19,12 @@ namespace SIDH_Api.Services
     /// </summary>
     public class SmsService : ISmsService
     {
+        /// <summary>
+        /// Status of a send the gateway refused for a reason every following message would hit too (key, credit,
+        /// template). Bulk sends and campaign runs stop when they see it; see SmsProviderResult.StopSending.
+        /// </summary>
+        public const int ProviderHaltedStatus = StatusCodes.Status503ServiceUnavailable;
+
         private readonly SidhContext _db;
         private readonly ISmsProviderResolver _providerResolver;
         private readonly ICampaignRecipientService _recipients;
@@ -25,6 +32,8 @@ namespace SIDH_Api.Services
         private readonly IAuditService _audit;
         private readonly ISuppressionService _suppressions;
         private readonly INumberFlagService _flags;
+        private readonly ITemplateRenderer _renderer;
+        private readonly AppSettings _app;
         private readonly ILogger<SmsService> _logger;
 
         public SmsService(
@@ -35,6 +44,8 @@ namespace SIDH_Api.Services
             IAuditService audit,
             ISuppressionService suppressions,
             INumberFlagService flags,
+            ITemplateRenderer renderer,
+            IOptions<AppSettings> app,
             ILogger<SmsService> logger)
         {
             _db = db;
@@ -44,6 +55,8 @@ namespace SIDH_Api.Services
             _audit = audit;
             _suppressions = suppressions;
             _flags = flags;
+            _renderer = renderer;
+            _app = app.Value;
             _logger = logger;
         }
 
@@ -90,7 +103,7 @@ namespace SIDH_Api.Services
 
             // --- Resolve the candidate's number from SIDH in real time. The number is
             // used only in-memory to address this message and is never persisted.
-            (bool resolvedOk, string? mobileNumber, ServiceResult<SmsLogResponse>? failure) =
+            (bool resolvedOk, SidhCandidate? candidate, ServiceResult<SmsLogResponse>? failure) =
                 await ResolveMobileAsync(campaign.CampaignId, recipient.ReferenceId, cancellationToken);
             if (!resolvedOk)
             {
@@ -112,19 +125,29 @@ namespace SIDH_Api.Services
             // MSG91 flow id when it has one (falls back to the provider's global flow).
             string? providerTemplateId = await ResolveProviderTemplateIdAsync(campaign.SmsTemplateId, cancellationToken);
 
+            // Gateways that send templates by name (Tata Tele) need the template name and the values in order.
+            ComposedTemplate? composed = await ComposeTemplateAsync(
+                campaign.SmsTemplateId, recipient.CampaignRecipientId, recipient.Token, candidate!, cancellationToken);
+
+            bool halted = false;
             try
             {
                 SmsProviderResult result = await resolved.Provider.SendAsync(
                     new SmsProviderMessage
                     {
-                        MobileNumber = mobileNumber!,
+                        MobileNumber = candidate!.MobileNumber!,
                         Message = request.Message,
                         ReferenceId = recipient.ReferenceId,
                         Token = recipient.Token,
                         TemplateId = providerTemplateId,
+                        ProviderTemplateName = composed?.ProviderTemplateName,
+                        TemplateValues = composed?.Values,
+                        Language = composed?.Language,
                     },
                     resolved.Configuration,
                     cancellationToken);
+
+                halted = !result.Success && result.StopSending;
 
                 log.MessageId = result.ProviderMessageId;
                 log.DeliveryStatus = result.Success ? result.Status : SmsStatus.Failed;
@@ -148,6 +171,11 @@ namespace SIDH_Api.Services
             // --- Update delivery status on the recipient after the send.
             await _recipients.UpdateDeliveryAsync(
                 campaign.CampaignId, recipient.ReferenceId, log.DeliveryStatus, log.SentDate, null, cancellationToken);
+
+            if (halted)
+            {
+                return ServiceResult<SmsLogResponse>.Fail(log.ErrorMessage ?? "The SMS gateway refused to send.", ProviderHaltedStatus);
+            }
 
             SmsLogResponse dto = Map(log, campaign.CampaignName);
             return SmsStatus.IsFailed(log.DeliveryStatus)
@@ -251,6 +279,16 @@ namespace SIDH_Api.Services
                     },
                     userId, cancellationToken);
 
+                // Every following message would be refused the same way (key, credit, template): stop here.
+                if (send.StatusCode == ProviderHaltedStatus)
+                {
+                    result.Failed++;
+                    result.StoppedReason = send.Message;
+                    _logger.LogError("Bulk SMS on campaign {CampaignId} stopped after {Done} of {Total}: {Reason}",
+                        request.CampaignId, result.Sent + result.Failed, result.TotalCandidates, send.Message);
+                    break;
+                }
+
                 bool ok = send.Success && send.Data is not null && !SmsStatus.IsFailed(send.Data.DeliveryStatus);
                 if (ok)
                 {
@@ -264,7 +302,8 @@ namespace SIDH_Api.Services
 
             await _audit.LogAsync(userId, "SendBulkSms", nameof(Entities.Campaign), request.CampaignId.ToString(), cancellationToken);
             return ServiceResult<SmsBulkSendResult>.Ok(result,
-                $"Sent {result.Sent}, failed {result.Failed} of {result.TotalCandidates} candidate(s).");
+                $"Sent {result.Sent}, failed {result.Failed} of {result.TotalCandidates} candidate(s)."
+                + (result.StoppedReason is null ? string.Empty : $" Sending stopped early: {result.StoppedReason}"));
         }
 
         public async Task<ServiceResult<PagedResult<SmsLogResponse>>> GetLogsAsync(
@@ -414,27 +453,38 @@ namespace SIDH_Api.Services
             }
 
             // Re-resolve the number from SIDH by ReferenceId (never stored locally).
-            (bool resolvedOk, string? mobileNumber, ServiceResult<SmsLogResponse>? failure) =
+            (bool resolvedOk, SidhCandidate? candidate, ServiceResult<SmsLogResponse>? failure) =
                 await ResolveMobileAsync(log.CampaignId, log.ReferenceId, cancellationToken);
             if (!resolvedOk)
             {
                 return failure!;
             }
 
+            long? recipientId = await _db.CampaignRecipients.AsNoTracking()
+                .Where(r => r.CampaignId == log.CampaignId && r.ReferenceId == log.ReferenceId)
+                .Select(r => (long?)r.CampaignRecipientId)
+                .FirstOrDefaultAsync(cancellationToken);
+            ComposedTemplate? composed = string.IsNullOrEmpty(log.Token)
+                ? null
+                : await ComposeTemplateAsync(log.Campaign?.SmsTemplateId, recipientId, log.Token, candidate!, cancellationToken);
+
             ResolvedSmsProvider resolved = await _providerResolver.ResolveAsync(cancellationToken: cancellationToken);
             string? providerTemplateId = await ResolveProviderTemplateIdAsync(log.Campaign?.SmsTemplateId, cancellationToken);
 
             try
             {
-                // The message body is re-rendered from the campaign template using Token.
+                // The message is composed again from the campaign template, with the same link token as the first send.
                 SmsProviderResult result = await resolved.Provider.SendAsync(
                     new SmsProviderMessage
                     {
-                        MobileNumber = mobileNumber!,
-                        Message = "(resend)",
+                        MobileNumber = candidate!.MobileNumber!,
+                        Message = composed?.Text ?? "(resend)",
                         ReferenceId = log.ReferenceId,
                         Token = log.Token,
                         TemplateId = providerTemplateId,
+                        ProviderTemplateName = composed?.ProviderTemplateName,
+                        TemplateValues = composed?.Values,
+                        Language = composed?.Language,
                     },
                     resolved.Configuration,
                     cancellationToken);
@@ -577,7 +627,7 @@ namespace SIDH_Api.Services
         /// Resolves the candidate's mobile number from SIDH by ReferenceId. On
         /// failure, marks the recipient as failed and returns a ready ServiceResult.
         /// </summary>
-        private async Task<(bool ok, string? mobileNumber, ServiceResult<SmsLogResponse>? failure)> ResolveMobileAsync(
+        private async Task<(bool ok, SidhCandidate? candidate, ServiceResult<SmsLogResponse>? failure)> ResolveMobileAsync(
             int campaignId, string referenceId, CancellationToken cancellationToken)
         {
             SidhCandidate? candidate;
@@ -600,7 +650,51 @@ namespace SIDH_Api.Services
                     $"Candidate '{referenceId}' has no reachable number in SIDH.", StatusCodes.Status404NotFound));
             }
 
-            return (true, candidate.MobileNumber, null);
+            return (true, candidate, null);
+        }
+
+        /// <summary>One SMS composed from a campaign template for one candidate.</summary>
+        private sealed record ComposedTemplate(string Language, string Text, string? ProviderTemplateName, IReadOnlyList<string> Values);
+
+        /// <summary>
+        /// Composes the SMS from the campaign's template in the recipient's language (English when that language has no
+        /// active variant): the full text, the gateway's template name for that language, and the variable values in the
+        /// order the variables appear in the text. Null when the campaign has no SMS template or no usable variant.
+        /// </summary>
+        private async Task<ComposedTemplate?> ComposeTemplateAsync(
+            int? smsTemplateId, long? campaignRecipientId, string token, SidhCandidate candidate, CancellationToken cancellationToken)
+        {
+            if (smsTemplateId is not int templateId)
+            {
+                return null;
+            }
+
+            string? language = campaignRecipientId is long id
+                ? await _db.CampaignRecipients.AsNoTracking()
+                    .Where(r => r.CampaignRecipientId == id)
+                    .Select(r => r.Language)
+                    .FirstOrDefaultAsync(cancellationToken)
+                : null;
+            language = string.IsNullOrWhiteSpace(language) ? "en" : language.Trim();
+
+            List<SmsTemplateLanguage> variants = await _db.SmsTemplateLanguages.AsNoTracking()
+                .Where(l => l.TemplateId == templateId && l.IsActive)
+                .ToListAsync(cancellationToken);
+            SmsTemplateLanguage? variant =
+                variants.FirstOrDefault(v => string.Equals(v.Language, language, StringComparison.OrdinalIgnoreCase))
+                ?? variants.FirstOrDefault(v => string.Equals(v.Language, "en", StringComparison.OrdinalIgnoreCase));
+            if (variant is null)
+            {
+                return null;
+            }
+
+            Dictionary<string, string?> values = TemplateVariables.ForCandidate(candidate, _app.PublicBaseUrl, token);
+            List<string> ordered = TemplateRenderer.VariablesInOrder(variant.TemplateContent)
+                .Select(name => values.TryGetValue(name, out string? v) ? v ?? string.Empty : string.Empty)
+                .ToList();
+
+            return new ComposedTemplate(
+                variant.Language, _renderer.Render(variant.TemplateContent, values), variant.ProviderTemplateName, ordered);
         }
 
         private static IQueryable<Smslog> ApplySort(IQueryable<Smslog> query, SmsLogQueryParameters p)

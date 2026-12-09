@@ -345,6 +345,38 @@ namespace SIDH_Api.Services
                 .OrderByDescending(p => p.Value)
                 .ToListAsync(cancellationToken);
 
+            // Device used: candidates' own submissions only. Few distinct summaries, so grouped in SQL, named here.
+            var bySummary = await responses
+                .Where(r => r.SubmittedBy == null || r.SubmittedBy == "Candidate")
+                .GroupBy(r => r.UserAgent)
+                .Select(g => new { Summary = g.Key, Count = g.LongCount() })
+                .ToListAsync(cancellationToken);
+            List<ChartPoint> byDevice = DeviceGroup.Tally(bySummary.Select(x => (x.Summary, x.Count)))
+                .Select(x => new ChartPoint { Label = x.Group, Value = x.Count })
+                .ToList();
+
+            // Opens follow the campaign-level scope: the campaign, or the campaigns targeting the state.
+            // Empty until Scripts/2026-12-09_FormOpens.sql has been run (208 = table not found).
+            List<(string Group, long Count)> openRows;
+            try
+            {
+                openRows = (await _db.FormOpens.AsNoTracking()
+                    .Where(o => campaigns.Any(c => c.CampaignId == o.CampaignId))
+                    .GroupBy(o => o.DeviceGroup)
+                    .Select(g => new { Group = g.Key, Count = g.LongCount() })
+                    .ToListAsync(cancellationToken))
+                    .Select(x => (x.Group, x.Count))
+                    .ToList();
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 208)
+            {
+                openRows = new();
+            }
+
+            List<ChartPoint> opensByDevice = DeviceGroup.Order(openRows)
+                .Select(x => new ChartPoint { Label = x.Group, Value = x.Count })
+                .ToList();
+
             List<ChartPoint> byStatus = await campaigns
                 .GroupBy(c => c.Status)
                 .Select(g => new ChartPoint { Label = g.Key, Value = g.LongCount() })
@@ -379,7 +411,7 @@ namespace SIDH_Api.Services
             long totalSubmitted = await RespondedRecipients(campaigns.SelectMany(c => c.CampaignRecipients))
                 .LongCountAsync(cancellationToken);
 
-            List<UploadHealthItem> uploads = await _db.OzonetelUploads.AsNoTracking()
+            List<UploadHealthItem> uploads = await _db.DialerUploads.AsNoTracking()
                 .Where(u => stateId == null || u.Campaign.CampaignStates.Any(cs => cs.StateId == stateId))
                 .OrderByDescending(u => u.CreatedDate)
                 .Take(5)
@@ -387,7 +419,7 @@ namespace SIDH_Api.Services
                 {
                     UploadId = u.UploadId,
                     CampaignName = u.Campaign.CampaignName,
-                    OzonetelCampaignName = u.OzonetelCampaignName,
+                    DialerCampaignName = u.DialerCampaignName,
                     Status = u.Status,
                     TotalRows = u.TotalRows,
                     NumbersProcessed = u.NumbersProcessed,
@@ -404,6 +436,8 @@ namespace SIDH_Api.Services
                 ResponsesByState = byState,
                 ResponsesByLanguage = byLanguage,
                 ResponsesBySource = bySource,
+                ResponsesByDevice = byDevice,
+                OpensByDevice = opensByDevice,
                 ResponsesByCampaign = byCampaign,
                 CampaignsByStatus = byStatus,
                 CampaignCompletion = completion,

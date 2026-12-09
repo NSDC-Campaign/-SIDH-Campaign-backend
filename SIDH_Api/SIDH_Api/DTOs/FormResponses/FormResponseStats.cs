@@ -50,5 +50,17 @@ namespace SIDH_Api.DTOs.FormResponses
 
         /// <summary>Per-field value distribution over the matching set (drives charts).</summary>
         public List<FieldBreakdown> Fields { get; set; } = new();
+
+        /// <summary>
+        /// Matching submissions the candidates filled themselves, by device (Android, iPhone / iPad, Keypad phone,
+        /// Computer, Unknown). Agent-filled forms are left out.
+        /// </summary>
+        public List<FieldValueCount> SubmittedByDevice { get; set; } = new();
+
+        /// <summary>
+        /// Candidates who opened this form's link, by device (campaign and date scoped; answer filters cannot apply,
+        /// as an open has no answers). Includes phones whose browser could not run the form.
+        /// </summary>
+        public List<FieldValueCount> OpenedByDevice { get; set; } = new();
     }
 }

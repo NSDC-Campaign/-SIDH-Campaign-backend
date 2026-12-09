@@ -175,9 +175,9 @@ namespace SIDH_Api.Integrations.Sidh
 
         private IReadOnlyList<SidhCandidate> Remember(string key, IReadOnlyList<SidhCandidate> value)
         {
-            if (_settings.CacheSeconds > 0)
+            if (_settings.EffectiveCacheSeconds > 0)
             {
-                _cache.Set(key, value, TimeSpan.FromSeconds(_settings.CacheSeconds));
+                _cache.Set(key, value, TimeSpan.FromSeconds(_settings.EffectiveCacheSeconds));
             }
 
             return value;
@@ -234,9 +234,9 @@ namespace SIDH_Api.Integrations.Sidh
 
         private int Remember(string key, int count)
         {
-            if (_settings.CacheSeconds > 0)
+            if (_settings.EffectiveCacheSeconds > 0)
             {
-                _cache.Set(key, count, TimeSpan.FromSeconds(_settings.CacheSeconds));
+                _cache.Set(key, count, TimeSpan.FromSeconds(_settings.EffectiveCacheSeconds));
             }
 
             return count;

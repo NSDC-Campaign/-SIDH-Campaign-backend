@@ -28,6 +28,17 @@ namespace SIDH_Api.Interfaces
             CommunicationProvider? configuration,
             CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// Whether <paramref name="templateName"/> is approved in <paramref name="languageCode"/> (our language code, as
+        /// in the States table). Providers that cannot check keep this default, and runs then go ahead unchecked.
+        /// </summary>
+        Task<WhatsAppTemplateCheck> CheckTemplateAsync(
+            string templateName,
+            string languageCode,
+            CommunicationProvider? configuration,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(WhatsAppTemplateCheck.NotChecked);
+
         /// <summary>Submits a new template to the provider for approval.</summary>
         Task<WhatsAppTemplateCreateResult> CreateTemplateAsync(
             WhatsAppTemplateDraft draft,

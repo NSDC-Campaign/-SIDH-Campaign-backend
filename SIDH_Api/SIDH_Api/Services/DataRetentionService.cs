@@ -99,6 +99,12 @@ namespace SIDH_Api.Services
                 q => q.Where(r => !holds.Campaigns.Contains(r.CampaignId) && !holds.References.Contains(r.ReferenceId)),
                 cancellationToken));
 
+            // Link opens (device counts) age out with the message logs that carried the link.
+            report.DataSets.Add(await RunSetAsync<FormOpen>("FormOpens", m.MessageLogs, now, really, max, "FormOpenId", r => r.LastOpenedDate,
+                (from, until) => _db.FormOpens.Where(r => r.LastOpenedDate < until && (from == null || r.LastOpenedDate >= from)),
+                q => q.Where(r => !holds.Campaigns.Contains(r.CampaignId) && !holds.References.Contains(r.ReferenceId)),
+                cancellationToken));
+
             // Wrong-number flags age out with the call logs that raised them: a number wrong that long ago may well have
             // been corrected, and a fresh call flags it again if not.
             report.DataSets.Add(await RunSetAsync<NumberFlag>("NumberFlags", m.MessageLogs, now, really, max, "NumberFlagId", r => r.FlaggedDate,
@@ -353,6 +359,8 @@ namespace SIDH_Api.Services
                 _db.Ivrslogs.Where(r => r.ReferenceId == referenceId), r => r.CampaignId, holds, cancellationToken));
             result.DataSets.Add(await CountOrEraseAsync<DialerCall>("DialerCalls", request.Apply, "DialerCallId",
                 _db.DialerCalls.Where(r => r.ReferenceId == referenceId), r => r.CampaignId, holds, cancellationToken));
+            result.DataSets.Add(await CountOrEraseAsync<FormOpen>("FormOpens", request.Apply, "FormOpenId",
+                _db.FormOpens.Where(r => r.ReferenceId == referenceId), r => r.CampaignId, holds, cancellationToken));
             result.DataSets.Add(await CountOrEraseAsync<NumberFlag>("NumberFlags", request.Apply, "NumberFlagId",
                 _db.NumberFlags.Where(r => r.ReferenceId == referenceId), r => r.CampaignId ?? 0, holds, cancellationToken));
 

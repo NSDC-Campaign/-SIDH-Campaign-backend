@@ -24,6 +24,19 @@ namespace SIDH_Api.Services.Providers.WhatsApp
         /// Null when the recipient has no link; providers without URL buttons ignore it.
         /// </summary>
         public string? FormLinkCode { get; init; }
+
+        /// <summary>
+        /// Our own tracking value for this send attempt (see <see cref="WhatsAppCallbackData"/>). Providers that return a
+        /// caller value on their status callbacks send it, so a callback can be matched to the log row even when it does
+        /// not carry the id the send returned. Null when there is none.
+        /// </summary>
+        public string? CallbackData { get; init; }
+
+        /// <summary>
+        /// The candidate's approved template variables (CandidateName, State, FormLink, ...), for providers that build
+        /// the body values from configuration when <see cref="Parameters"/> is empty. Null when not available.
+        /// </summary>
+        public IReadOnlyDictionary<string, string?>? Variables { get; init; }
     }
 
     /// <summary>The outcome of a provider send attempt.</summary>
@@ -36,6 +49,12 @@ namespace SIDH_Api.Services.Providers.WhatsApp
         public string Status { get; init; } = WhatsAppStatus.Pending;
 
         public string? ErrorMessage { get; init; }
+
+        /// <summary>
+        /// True when the provider refused for a reason every following message would hit too (key, account, template,
+        /// rate limit). Campaign runs and bulk retries stop when they see it instead of failing everyone one by one.
+        /// </summary>
+        public bool StopSending { get; init; }
 
         public static WhatsAppProviderResult Accepted(string messageId) => new()
         {
@@ -50,6 +69,35 @@ namespace SIDH_Api.Services.Providers.WhatsApp
             Status = WhatsAppStatus.Failed,
             ErrorMessage = error,
         };
+
+        /// <summary>Refused, and sending should stop (see <see cref="StopSending"/>).</summary>
+        public static WhatsAppProviderResult Halted(string error) => new()
+        {
+            Success = false,
+            Status = WhatsAppStatus.Failed,
+            ErrorMessage = error,
+            StopSending = true,
+        };
+    }
+
+    /// <summary>What a provider says about one template in one language before a run.</summary>
+    public enum WhatsAppTemplateCheckOutcome
+    {
+        /// <summary>The provider cannot check templates; the run goes ahead as before.</summary>
+        NotChecked,
+
+        Approved,
+
+        /// <summary>Not found, or found but not approved (pending, rejected, paused, disabled).</summary>
+        NotApproved,
+
+        /// <summary>The check itself failed for a reason that would stop every send too (key, account, provider down).</summary>
+        Halt,
+    }
+
+    public sealed record WhatsAppTemplateCheck(WhatsAppTemplateCheckOutcome Outcome, string? Detail = null)
+    {
+        public static readonly WhatsAppTemplateCheck NotChecked = new(WhatsAppTemplateCheckOutcome.NotChecked);
     }
 
     /// <summary>A provider's view of a previously submitted message.</summary>

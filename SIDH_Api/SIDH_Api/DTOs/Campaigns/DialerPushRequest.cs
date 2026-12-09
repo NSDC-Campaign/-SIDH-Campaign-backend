@@ -2,15 +2,15 @@ using System.ComponentModel.DataAnnotations;
 namespace SIDH_Api.DTOs.Campaigns
 {
     /// <summary>
-    /// Request to push a campaign's candidates to its Ozonetel outbound campaign.
+    /// Request to push a campaign's candidates to its campaign in the outbound dialer.
     /// Carries exactly the shared audience controls — see <see cref="CampaignAudienceRequest"/>.
     /// </summary>
-    public class OzonetelPushRequest : CampaignAudienceRequest
+    public class DialerPushRequest : CampaignAudienceRequest
     {
     }
 
     /// <summary>
-    /// What a push would send, resolved before anything leaves for Ozonetel: the
+    /// What a push would send, resolved before anything leaves for the dialer: the
     /// candidates included by default, and the earlier-campaign non-responders held
     /// back for the operator to review.
     /// </summary>
@@ -18,7 +18,7 @@ namespace SIDH_Api.DTOs.Campaigns
     {
         public int CampaignId { get; set; }
 
-        public string? OzonetelCampaignName { get; set; }
+        public string? DialerCampaignName { get; set; }
 
         /// <summary>
         /// How many candidates SIDH holds in the campaign's target states, before any
@@ -163,7 +163,7 @@ namespace SIDH_Api.DTOs.Campaigns
         /// <summary>When that earlier campaign reached the candidate, if recorded.</summary>
         public DateTime? PendingSentDate { get; set; }
 
-        /// <summary>When THIS campaign last pushed the candidate to Ozonetel.</summary>
+        /// <summary>When THIS campaign last pushed the candidate to the dialer.</summary>
         public DateTime? PushedDate { get; set; }
 
         /// <summary>Set when the candidate's number is flagged: WrongNumber or InvalidNumber.</summary>
@@ -172,20 +172,54 @@ namespace SIDH_Api.DTOs.Campaigns
         public DateTime? WrongNumberFlaggedDate { get; set; }
     }
 
-    /// <summary>Outcome of a push (one row per batch sent to Ozonetel).</summary>
-    public class OzonetelPushResult
+    /// <summary>
+    /// A page of the "didn't respond to an earlier campaign" group in the review, searchable by reference ID or name.
+    /// The same narrowing as the review (the candidates ticked in the picker; none means everyone).
+    /// </summary>
+    public class HeldBackPageRequest
+    {
+        public List<string>? ReferenceIds { get; set; }
+
+        public string? Search { get; set; }
+
+        public int Page { get; set; } = 1;
+
+        public int PageSize { get; set; } = 6;
+
+        /// <summary>True when the review opens or its selection changes: work the group out afresh instead of reusing
+        /// the copy kept for a minute for paging and searching.</summary>
+        public bool Refresh { get; set; }
+    }
+
+    public class HeldBackPage
+    {
+        /// <summary>Rows matching the search.</summary>
+        public int Total { get; set; }
+
+        /// <summary>The whole group, whatever the search.</summary>
+        public int GroupTotal { get; set; }
+
+        public int Page { get; set; }
+
+        public int PageSize { get; set; }
+
+        public List<PushCandidatePreview> Items { get; set; } = new();
+    }
+
+    /// <summary>Outcome of a push (one row per batch sent to the dialer).</summary>
+    public class DialerPushResult
     {
         public int CampaignId { get; set; }
 
-        public string OzonetelCampaignName { get; set; } = string.Empty;
+        public string DialerCampaignName { get; set; } = string.Empty;
 
         /// <summary>Candidates matched after state filtering and manual selection.</summary>
         public int TotalCandidates { get; set; }
 
-        /// <summary>Rows Ozonetel accepted into its queue.</summary>
+        /// <summary>Rows the dialer accepted.</summary>
         public int QueuedRows { get; set; }
 
-        /// <summary>Rows in batches Ozonetel rejected outright.</summary>
+        /// <summary>Rows in batches the dialer rejected outright.</summary>
         public int FailedRows { get; set; }
 
         /// <summary>Candidates skipped because SIDH held no reachable number.</summary>
@@ -218,19 +252,19 @@ namespace SIDH_Api.DTOs.Campaigns
         /// <summary>What the operator still has to do in the dialer's own portal (for example attach the lead list and start the campaign), when there is something.</summary>
         public string? ProviderNote { get; set; }
 
-        public List<OzonetelUploadResponse> Uploads { get; set; } = new();
+        public List<DialerUploadResponse> Uploads { get; set; } = new();
     }
 
     /// <summary>One recorded bulk push, as shown in a campaign's upload history.</summary>
-    public class OzonetelUploadResponse
+    public class DialerUploadResponse
     {
         public long UploadId { get; set; }
 
-        public string OzonetelCampaignName { get; set; } = string.Empty;
+        public string DialerCampaignName { get; set; } = string.Empty;
 
         public string? TransactionId { get; set; }
 
-        /// <summary>Queued (awaiting Ozonetel's callback), Completed, or Failed.</summary>
+        /// <summary>Completed or Failed ("Queued" only on old rows from the earlier dialer).</summary>
         public string Status { get; set; } = string.Empty;
 
         public int TotalRows { get; set; }
@@ -239,7 +273,7 @@ namespace SIDH_Api.DTOs.Campaigns
 
         public int? NumbersNotProcessed { get; set; }
 
-        /// <summary>Ozonetel's failed-rows file (pre-signed, expires ~24h after the upload).</summary>
+        /// <summary>Link to the dialer's failed-rows file, when it gives one.</summary>
         public string? FailedFilePath { get; set; }
 
         public string? ErrorMessage { get; set; }

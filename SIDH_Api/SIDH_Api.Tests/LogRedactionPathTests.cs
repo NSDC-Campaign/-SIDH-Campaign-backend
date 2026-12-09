@@ -46,7 +46,7 @@ namespace SIDH_Api.Tests
         [InlineData("/api/campaigns/1024/execute")]
         [InlineData("/api/auth/refresh-token")]
         [InlineData("/api/auth/mfa/challenge/setup/confirm")]
-        [InlineData("/api/webhooks/ozonetel/upload")]
+        [InlineData("/api/webhooks/smartflo/call-events")]
         [InlineData("/api/sidh/candidates")]
         [InlineData("/api/forms/preview/student-feedback-and-registration-form-final.html")]
         [InlineData("/forms/skill-training-registration.html")]

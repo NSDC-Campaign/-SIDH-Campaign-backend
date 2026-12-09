@@ -377,12 +377,26 @@ namespace SIDH_Api.Tests
 
         [Theory]
         [InlineData(900, 720)]
-        [InlineData(30, 60)]
+        [InlineData(30, 240)]
+        [InlineData(60, 240)]
+        [InlineData(300, 240)]
         [InlineData(3600, 2880)]
-        public void The_background_refresh_runs_at_80_percent_of_the_cache_time_and_at_most_once_a_minute(int cacheSeconds, int expectedSeconds)
+        public void The_background_refresh_runs_at_80_percent_of_the_cache_time_and_never_more_often_than_every_4_minutes(int cacheSeconds, int expectedSeconds)
         {
             Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), SidhCandidateRefresher.IntervalFor(cacheSeconds));
             Assert.True(new SidhSettings().BackgroundRefresh);
+        }
+
+        [Theory]
+        [InlineData(0, 0)]       // off stays off
+        [InlineData(-5, 0)]
+        [InlineData(30, 300)]    // the old default: raised to 5 minutes
+        [InlineData(60, 300)]
+        [InlineData(900, 900)]
+        public void A_short_cache_time_is_raised_to_five_minutes(int configured, int used)
+        {
+            Assert.Equal(used, new SidhSettings { CacheSeconds = configured }.EffectiveCacheSeconds);
+            Assert.Equal(900, new SidhSettings().CacheSeconds);   // the default, when appsettings has no value
         }
 
         [Fact]

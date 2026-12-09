@@ -40,5 +40,8 @@ namespace SIDH_Api.DTOs.SmsTemplates
         public string TemplateContent { get; set; } = string.Empty;
 
         public bool IsActive { get; set; }
+
+        /// <summary>Name of this language's template in the Tata Tele SMS Template Manager.</summary>
+        public string? ProviderTemplateName { get; set; }
     }
 }

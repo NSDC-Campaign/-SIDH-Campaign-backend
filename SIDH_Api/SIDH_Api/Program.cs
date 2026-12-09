@@ -10,7 +10,6 @@ using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Integrations.Email;
 using SIDH_Api.Integrations.Dialer;
-using SIDH_Api.Integrations.Ozonetel;
 using SIDH_Api.Integrations.Smartflo;
 using SIDH_Api.Integrations.Sidh;
 using SIDH_Api.Interfaces;
@@ -30,7 +29,10 @@ builder.Host.UseSerilog(); // Use Serilog for logging
 
 // set connection string
 builder.Services.AddDbContext<SidhContext>(options =>
-        options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+        options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"),
+            // Retry Azure SQL's brief faults (failover, a paused database resuming, a slow connection open) instead of
+            // failing the request. Blocks with their own transaction run through CreateExecutionStrategy().
+            sql => sql.ExecutionStrategy(dependencies => new SqlRetryStrategy(dependencies))));
 
 // Bind JWT settings and register auth services.
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
@@ -64,7 +66,12 @@ builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();
 builder.Services.AddHostedService<RetentionBackgroundService>();
 builder.Services.AddScoped<ICampaignService, CampaignService>();
 builder.Services.AddScoped<ICampaignExecutionService, CampaignExecutionService>();
-// One audience resolver shared by every channel (Ozonetel push, WhatsApp, later SMS).
+builder.Services.AddScoped<ISmsCampaignSender, SmsCampaignSender>();
+// Background sending: Send SMS records a run; the worker sends it in batches (CampaignRuns section).
+builder.Services.Configure<CampaignRunSettings>(builder.Configuration.GetSection("CampaignRuns"));
+builder.Services.AddScoped<ICampaignRunService, CampaignRunService>();
+builder.Services.AddHostedService<CampaignRunWorker>();
+// One audience resolver shared by every channel (dialer push, WhatsApp, SMS).
 builder.Services.AddScoped<ICampaignAudienceService, CampaignAudienceService>();
 builder.Services.AddScoped<ICampaignRecipientService, CampaignRecipientService>();
 builder.Services.AddScoped<IFormService, FormService>();
@@ -79,10 +86,17 @@ builder.Services.Configure<FormStorageSettings>(builder.Configuration.GetSection
 // SIDH candidate directory: read candidates from the external SIDH REST API. The
 // base URL + endpoint come from configuration, so the mock can be swapped for the
 // real API by changing only appsettings. With no BaseUrl configured, a dev stub is
-// used. Candidate contact details are never persisted.
+// used. Sidh__Source=Database reads a client file loaded into dbo.CandidateImport instead.
 builder.Services.Configure<SidhSettings>(builder.Configuration.GetSection("Sidh"));
 var sidhSettings = builder.Configuration.GetSection("Sidh").Get<SidhSettings>();
-if (sidhSettings is null || string.IsNullOrWhiteSpace(sidhSettings.BaseUrl))
+if (sidhSettings is { UsesDatabase: true })
+{
+    // Sidh__Source=Database: candidates from dbo.CandidateImport, a client file loaded into the database, until the
+    // SIDH API is ready. The refresher keeps the held copy warm the same way.
+    builder.Services.AddScoped<ISidhCandidateService, DatabaseCandidateService>();
+    builder.Services.AddHostedService<SidhCandidateRefresher>();
+}
+else if (sidhSettings is null || string.IsNullOrWhiteSpace(sidhSettings.BaseUrl))
 {
     builder.Services.AddScoped<ISidhCandidateService, StubSidhCandidateService>();
 }
@@ -103,19 +117,9 @@ else
     builder.Services.AddHostedService<SidhCandidateRefresher>();
 }
 
-// Ozonetel CloudAgent: runs the actual campaigns (SMS / WhatsApp / IVRS / agent
-// calling). This app pushes candidate data — phone plus personalized form URLs —
-// into a pre-created Ozonetel outbound campaign via their bulk-upload API.
-builder.Services.Configure<OzonetelSettings>(builder.Configuration.GetSection("Ozonetel"));
-var ozonetelSettings = builder.Configuration.GetSection("Ozonetel").Get<OzonetelSettings>() ?? new OzonetelSettings();
-builder.Services.AddHttpClient<IOzonetelClient, OzonetelClient>(client =>
-{
-    client.BaseAddress = new Uri(ozonetelSettings.BaseUrl.TrimEnd('/') + "/");
-    client.Timeout = TimeSpan.FromSeconds(ozonetelSettings.TimeoutSeconds > 0 ? ozonetelSettings.TimeoutSeconds : 30);
-});
-builder.Services.AddScoped<IOzonetelCampaignService, OzonetelCampaignService>();
+// Agent-assisted campaigns: candidate data (phone plus personalized form links) is pushed to the outbound dialer.
+builder.Services.AddScoped<IDialerPushService, DialerPushService>();
 
-// The outbound dialer behind that service is chosen by Dialer:Provider ("Ozonetel", the default, or "Smartflo").
 // Smartflo (Tata Tele Business): lead lists and bulk leads over its REST API, and call events back by webhook.
 builder.Services.Configure<DialerSettings>(builder.Configuration.GetSection("Dialer"));
 builder.Services.Configure<SmartfloSettings>(builder.Configuration.GetSection("Smartflo"));
@@ -128,8 +132,7 @@ builder.Services.AddHttpClient<SmartfloApi>(client =>
 });
 builder.Services.AddScoped<SmartfloDialerClient>();
 builder.Services.AddScoped<IDialerCampaignDirectory, SmartfloDialerCampaigns>();
-builder.Services.AddScoped<OzonetelDialerClient>();
-builder.Services.AddScoped<IDialerClient>(DialerClientSelector.Select);
+builder.Services.AddScoped<IDialerClient>(sp => sp.GetRequiredService<SmartfloDialerClient>());
 builder.Services.AddScoped<ISmartfloCallEventService, SmartfloCallEventService>();
 
 // MSG91: one AuthKey backs both the SMS (Flow API) and WhatsApp (Business API)
@@ -144,17 +147,23 @@ builder.Services.Configure<TwilioSettings>(builder.Configuration.GetSection("Twi
 builder.Services.AddScoped<ISmsProvider, DefaultSmsProvider>();
 builder.Services.AddScoped<ISmsProvider, Msg91SmsProvider>();
 builder.Services.AddScoped<ISmsProvider, TwilioSmsProvider>();
+// Tata Tele Omni SMS (DLT templates by name). Key and webhook secret: App Service settings TataSms__ApiKey and
+// TataSms__WebhookSecret (Key Vault references), never appsettings.json.
+builder.Services.Configure<TataSmsSettings>(builder.Configuration.GetSection("TataSms"));
+builder.Services.AddScoped<ISmsProvider, TataSmsProvider>();
 builder.Services.AddScoped<ISmsProviderResolver, SmsProviderResolver>();
 builder.Services.AddScoped<ISmsService, SmsService>();
 
 // WhatsApp Business module: provider abstraction, resolver, and orchestration service.
 builder.Services.Configure<WhatsAppGatewaySettings>(builder.Configuration.GetSection("WhatsApp"));
 builder.Services.Configure<MetaWhatsAppSettings>(builder.Configuration.GetSection("MetaWhatsApp"));
-builder.Services.Configure<OzonetelWhatsAppSettings>(builder.Configuration.GetSection("OzonetelWhatsApp"));
 builder.Services.AddScoped<IWhatsAppProvider, DefaultWhatsAppProvider>();
 builder.Services.AddScoped<IWhatsAppProvider, Msg91WhatsAppProvider>();
 builder.Services.AddScoped<IWhatsAppProvider, MetaWhatsAppProvider>();
-builder.Services.AddScoped<IWhatsAppProvider, OzonetelWhatsAppProvider>();
+// Tata Tele Omni WhatsApp (approved templates by name). Token and webhook secret: App Service settings
+// TataWhatsApp__ApiKey and TataWhatsApp__WebhookSecret (Key Vault references), never appsettings.json.
+builder.Services.Configure<TataWhatsAppSettings>(builder.Configuration.GetSection("TataWhatsApp"));
+builder.Services.AddScoped<IWhatsAppProvider, TataWhatsAppProvider>();
 builder.Services.AddScoped<IWhatsAppProviderResolver, WhatsAppProviderResolver>();
 builder.Services.AddScoped<IWhatsAppService, WhatsAppService>();
 

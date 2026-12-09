@@ -5,7 +5,7 @@ namespace SIDH_Api.Helpers
     /// strictly alphanumeric.
     ///
     /// Why not Base64Url, which the form links used before: its alphabet includes
-    /// '-' and '_', and Ozonetel's pipeline accepts alphanumeric characters only in
+    /// '-' and '_', and some messaging and dialer systems accept alphanumeric characters only in
     /// the dynamic value it substitutes into a message. Base32 is the standard
     /// encoding that satisfies that without inventing one.
     ///

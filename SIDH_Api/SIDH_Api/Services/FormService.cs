@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Forms;
@@ -273,6 +274,76 @@ namespace SIDH_Api.Services
             return ServiceResult<string>.Ok("Form deleted.", "Form deleted.");
         }
 
+        public async Task RecordOpenAsync(string token, string? userAgent, int? screenWidth, int? screenHeight, bool? touch,
+            CancellationToken cancellationToken = default)
+        {
+            // A link value is at most a few hundred characters; anything longer is not one of ours.
+            if (string.IsNullOrWhiteSpace(token) || token.Length > 400)
+            {
+                return;
+            }
+
+            try
+            {
+                // The core lookup: an expired link still shows that the candidate tried to open it.
+                (CampaignRecipient? recipient, _, bool? linkIsAgent) =
+                    await ResolveRecipientCoreAsync(token, track: false, cancellationToken);
+
+                // The agent's copy is opened on the agent's own computer, which says nothing about the candidate.
+                if (recipient is null || linkIsAgent == true)
+                {
+                    return;
+                }
+
+                string? summary = ClientPrivacy.SummariseUserAgent(userAgent);
+                if (summary == "Bot")
+                {
+                    return;
+                }
+
+                string group = DeviceGroup.Classify(summary, screenWidth, screenHeight, touch);
+                DateTime now = DateTime.UtcNow;
+
+                int updated = await _db.FormOpens
+                    .Where(o => o.CampaignId == recipient.CampaignId
+                                && o.ReferenceId == recipient.ReferenceId
+                                && o.DeviceGroup == group)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(o => o.OpenCount, o => o.OpenCount + 1)
+                        .SetProperty(o => o.LastOpenedDate, now)
+                        .SetProperty(o => o.UserAgent, summary), cancellationToken);
+
+                if (updated == 0)
+                {
+                    _db.FormOpens.Add(new FormOpen
+                    {
+                        CampaignId = recipient.CampaignId,
+                        ReferenceId = recipient.ReferenceId,
+                        DeviceGroup = group,
+                        UserAgent = summary,
+                        OpenCount = 1,
+                        FirstOpenedDate = now,
+                        LastOpenedDate = now,
+                    });
+
+                    try
+                    {
+                        await _db.SaveChangesAsync(cancellationToken);
+                    }
+                    catch (DbUpdateException)
+                    {
+                        // The same open arrived twice at once and the other request wrote the row first: nothing lost.
+                        _db.ChangeTracker.Clear();
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Counting opens must never get in the way of the form itself.
+                _logger.LogWarning(ex, "Could not record a form link open.");
+            }
+        }
+
         public async Task<ServiceResult<string>> OptOutAsync(string token, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(token))
@@ -430,7 +501,7 @@ namespace SIDH_Api.Services
             // forge, and anyone holding a candidate link could otherwise have their
             // own submission recorded as agent-assisted.
             //
-            // agentId / callId still come from the request: they are Ozonetel's
+            // agentId / callId still come from the request: they are the dialer's
             // screen-pop placeholders, and only reach us that way.
             bool isAgent = linkIsAgent
                 ?? string.Equals(request.Source?.Trim(), "agent", StringComparison.OrdinalIgnoreCase);
@@ -484,7 +555,7 @@ namespace SIDH_Api.Services
                 // abuse from one place and to debug a form that fails on one kind of phone.
                 IpAddress = ClientPrivacy.TruncateIp(ipAddress),
                 UserAgent = ClientPrivacy.SummariseUserAgent(userAgent),
-                SubmittedBy = isAgent ? "OzonetelAgent" : "Candidate",
+                SubmittedBy = isAgent ? "Agent" : "Candidate",
                 Disposition = disposition,
                 Channel = channel,
                 AgentId = isAgent ? request.AgentId?.Trim() : null,
@@ -524,9 +595,23 @@ namespace SIDH_Api.Services
 
             // The answers and the consent that goes with them are saved together or not at all: a submission must never
             // exist without the evidence of what the person agreed to.
-            await using (var tx = await _db.Database.BeginTransactionAsync(cancellationToken))
+            //
+            // The block runs through the retry strategy, so a brief database fault (most often while connecting, before
+            // anything is written) retries it. Once the answers have been saved, EF marks them as saved; a fault after that
+            // rolls the transaction back, and running the block again would skip the answers and keep only the consent.
+            // So a retry is allowed only while nothing has been saved, and otherwise the submission fails and is sent again.
+            bool answersSaved = false;
+            IExecutionStrategy strategy = _db.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
             {
+                if (answersSaved)
+                {
+                    throw new InvalidOperationException("The database connection was lost while saving a form submission; it was not saved.");
+                }
+
+                await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
                 await _db.SaveChangesAsync(cancellationToken);
+                answersSaved = true;
 
                 if (request.ConsentGiven)
                 {
@@ -546,7 +631,7 @@ namespace SIDH_Api.Services
                 }
 
                 await tx.CommitAsync(cancellationToken);
-            }
+            });
 
             await _audit.LogAsync(
                 null,

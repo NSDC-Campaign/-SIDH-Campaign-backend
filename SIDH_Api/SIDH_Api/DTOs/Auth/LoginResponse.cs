@@ -10,6 +10,12 @@ namespace SIDH_Api.DTOs.Auth
 
         public DateTime AccessTokenExpiresAt { get; set; }
 
+        /// <summary>
+        /// Minutes without any call to the API after which the session ends (Jwt:IdleTimeoutMinutes), so the front end
+        /// can send an idle user to sign in without first waiting on a refresh the server would refuse.
+        /// </summary>
+        public int IdleTimeoutMinutes { get; set; }
+
         public int UserId { get; set; }
 
         public string UserName { get; set; } = null!;

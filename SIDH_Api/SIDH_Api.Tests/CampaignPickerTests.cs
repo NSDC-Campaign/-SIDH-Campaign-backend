@@ -36,7 +36,7 @@ namespace SIDH_Api.Tests
         [Fact]
         public void A_push_sends_at_most_one_chunk_and_select_all_is_an_explicit_choice()
         {
-            Assert.Equal(5000, OzonetelCampaignService.MaxPushChunkSize);
+            Assert.Equal(5000, DialerPushService.MaxPushChunkSize);
             Assert.Equal(1000, new SIDH_Api.Integrations.Dialer.DialerSettings().PushChunkSize);   // well inside Azure's 230 s request limit
 
             var request = new CampaignAudienceRequest();

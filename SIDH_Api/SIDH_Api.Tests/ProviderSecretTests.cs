@@ -132,7 +132,7 @@ namespace SIDH_Api.Tests
             ProviderSecretProtector protector = Protector();
             var row = new CommunicationProvider
             {
-                ProviderId = 1, ProviderName = "Ozonetel",
+                ProviderId = 1, ProviderName = "TataTele",
                 ApiKey = protector.Protect("the-api-key"), ApiSecret = protector.Protect("the-api-secret"),
             };
 

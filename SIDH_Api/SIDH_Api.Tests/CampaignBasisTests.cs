@@ -83,7 +83,7 @@ namespace SIDH_Api.Tests
         [Fact]
         public void The_services_that_run_or_push_a_campaign_take_the_campaign_rules()
         {
-            foreach (Type service in new[] { typeof(CampaignExecutionService), typeof(OzonetelCampaignService) })
+            foreach (Type service in new[] { typeof(CampaignExecutionService), typeof(DialerPushService) })
             {
                 Assert.Contains(service.GetConstructors().SelectMany(c => c.GetParameters()),
                     p => p.ParameterType == typeof(IOptions<CampaignRulesSettings>));

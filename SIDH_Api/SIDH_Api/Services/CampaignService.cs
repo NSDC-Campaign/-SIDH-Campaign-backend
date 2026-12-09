@@ -153,6 +153,7 @@ namespace SIDH_Api.Services
             }
 
             List<int> stateIds = await ValidStateIdsAsync(request.StateIds, cancellationToken);
+            List<string> languageCodes = await ValidLanguageCodesAsync(request.LanguageCodes, cancellationToken);
 
             var campaign = new Campaign
             {
@@ -166,14 +167,15 @@ namespace SIDH_Api.Services
                 CreatedDate = DateTime.UtcNow,
                 FormId = request.FormId,
                 SmsTemplateId = request.SmsTemplateId,
-                OzonetelCampaignName = string.IsNullOrWhiteSpace(request.OzonetelCampaignName)
+                DialerCampaignName = string.IsNullOrWhiteSpace(request.DialerCampaignName)
                     ? null
-                    : request.OzonetelCampaignName.Trim(),
+                    : request.DialerCampaignName.Trim(),
                 SourceCampaignId = plan.SourceCampaignId,
                 RootCampaignId = plan.RootCampaignId,
                 AudienceMode = plan.AudienceMode,
                 IncludeNewCandidates = plan.IncludeNewCandidates,
                 CampaignStates = stateIds.Select(id => new CampaignState { StateId = id }).ToList(),
+                CampaignLanguages = languageCodes.Select(code => new CampaignLanguage { LanguageCode = code }).ToList(),
             };
 
             _db.Campaigns.Add(campaign);
@@ -280,9 +282,9 @@ namespace SIDH_Api.Services
             campaign.Channel = channel;
             campaign.FormId = request.FormId;
             campaign.SmsTemplateId = request.SmsTemplateId;
-            campaign.OzonetelCampaignName = string.IsNullOrWhiteSpace(request.OzonetelCampaignName)
+            campaign.DialerCampaignName = string.IsNullOrWhiteSpace(request.DialerCampaignName)
                 ? null
-                : request.OzonetelCampaignName.Trim();
+                : request.DialerCampaignName.Trim();
             campaign.SourceCampaignId = plan.SourceCampaignId;
             campaign.RootCampaignId = plan.RootCampaignId ?? campaign.CampaignId;
             campaign.AudienceMode = plan.AudienceMode;
@@ -295,6 +297,19 @@ namespace SIDH_Api.Services
             foreach (int stateId in stateIds)
             {
                 _db.CampaignStates.Add(new CampaignState { CampaignId = campaignId, StateId = stateId });
+            }
+
+            // Replace the target languages, unless the request leaves them out (an older screen): then they stay.
+            if (request.LanguageCodes is not null)
+            {
+                List<string> languageCodes = await ValidLanguageCodesAsync(request.LanguageCodes, cancellationToken);
+                List<CampaignLanguage> existingLanguages = await _db.CampaignLanguages
+                    .Where(cl => cl.CampaignId == campaignId).ToListAsync(cancellationToken);
+                _db.CampaignLanguages.RemoveRange(existingLanguages);
+                foreach (string code in languageCodes)
+                {
+                    _db.CampaignLanguages.Add(new CampaignLanguage { CampaignId = campaignId, LanguageCode = code });
+                }
             }
 
             await _db.SaveChangesAsync(cancellationToken);
@@ -513,8 +528,8 @@ namespace SIDH_Api.Services
 
             query = ApplyRecipientSort(query, parameters);
 
-            // The stored code is only the payload — Ozonetel prepends the domain on
-            // their side — so the public URL is composed here. Without a configured
+            // The stored code is only the payload, not the full link,
+            // so the public URL is composed here. Without a configured
             // base URL there is no URL to report, and a bare code shown as a "form
             // URL" would mislead, so it stays null.
             string? linkBase = string.IsNullOrWhiteSpace(_app.PublicBaseUrl)
@@ -540,8 +555,63 @@ namespace SIDH_Api.Services
                 })
                 .ToListAsync(cancellationToken);
 
+            await AddDevicesAsync(campaignId, items, cancellationToken);
+
             var paged = new PagedResult<CampaignRecipientResponse>(items, parameters.Page, parameters.PageSize, totalCount);
             return ServiceResult<PagedResult<CampaignRecipientResponse>>.Ok(paged);
+        }
+
+        /// <summary>
+        /// Fills in, for one page of recipients, the devices each opened their link on and the device their latest form
+        /// was filled on ("Agent" when an agent filled it in). Two small queries keyed on the page's reference IDs.
+        /// </summary>
+        private async Task AddDevicesAsync(int campaignId, List<CampaignRecipientResponse> items, CancellationToken cancellationToken)
+        {
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            List<string> refs = items.Select(i => i.ReferenceId).Distinct().ToList();
+
+            var opens = new List<(string ReferenceId, string DeviceGroup, int OpenCount)>();
+            try
+            {
+                opens = (await _db.FormOpens.AsNoTracking()
+                    .Where(o => o.CampaignId == campaignId && refs.Contains(o.ReferenceId))
+                    .Select(o => new { o.ReferenceId, o.DeviceGroup, o.OpenCount })
+                    .ToListAsync(cancellationToken))
+                    .Select(o => (o.ReferenceId, o.DeviceGroup, o.OpenCount))
+                    .ToList();
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 208)
+            {
+                // Scripts/2026-12-09_FormOpens.sql not run yet: no opens to show.
+            }
+
+            var fills = await _db.FormResponses.AsNoTracking()
+                .Where(r => r.CampaignId == campaignId && refs.Contains(r.ReferenceId))
+                .Select(r => new { r.ReferenceId, r.SubmittedBy, r.UserAgent, r.SubmittedDate })
+                .ToListAsync(cancellationToken);
+
+            var opensByRef = opens.GroupBy(o => o.ReferenceId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+            var latestFill = fills.GroupBy(f => f.ReferenceId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.SubmittedDate).First(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (CampaignRecipientResponse item in items)
+            {
+                if (opensByRef.TryGetValue(item.ReferenceId, out var theirOpens))
+                {
+                    item.OpenedOn = string.Join(", ", DeviceGroup.All.Where(g => theirOpens.Any(o => o.DeviceGroup == g)));
+                    item.OpenCount = theirOpens.Sum(o => o.OpenCount);
+                }
+
+                if (latestFill.TryGetValue(item.ReferenceId, out var fill))
+                {
+                    item.FilledOn = DeviceGroup.OfSubmission(fill.SubmittedBy, fill.UserAgent);
+                }
+            }
         }
 
         public async Task<ServiceResult<IReadOnlyList<CampaignHistoryEntry>>> GetHistoryAsync(
@@ -733,7 +803,8 @@ namespace SIDH_Api.Services
                     SmsTemplateId = c.SmsTemplateId,
                     SmsTemplateName = c.SmsTemplate != null ? c.SmsTemplate.TemplateName : null,
                     StateIds = c.CampaignStates.Select(cs => cs.StateId).ToList(),
-                    OzonetelCampaignName = c.OzonetelCampaignName,
+                    LanguageCodes = c.CampaignLanguages.Select(cl => cl.LanguageCode).OrderBy(code => code).ToList(),
+                    DialerCampaignName = c.DialerCampaignName,
                     SourceCampaignId = c.SourceCampaignId,
                     SourceCampaignName = c.SourceCampaign != null ? c.SourceCampaign.CampaignName : null,
                     RootCampaignId = c.RootCampaignId,
@@ -815,6 +886,27 @@ namespace SIDH_Api.Services
                 .Where(s => distinct.Contains(s.StateId))
                 .Select(s => s.StateId)
                 .ToListAsync(cancellationToken);
+        }
+
+        /// <summary>Requested language codes, lower case, kept only when the Languages table has them.</summary>
+        private async Task<List<string>> ValidLanguageCodesAsync(List<string>? codes, CancellationToken cancellationToken)
+        {
+            List<string> wanted = (codes ?? new List<string>())
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim().ToLowerInvariant())
+                .Distinct()
+                .ToList();
+            if (wanted.Count == 0)
+            {
+                return wanted;
+            }
+
+            List<string?> known = await _db.Languages.AsNoTracking()
+                .Where(l => l.LanguageCode != null && wanted.Contains(l.LanguageCode))
+                .Select(l => l.LanguageCode)
+                .ToListAsync(cancellationToken);
+            var knownSet = known.Where(k => k is not null).Select(k => k!.Trim().ToLowerInvariant()).ToHashSet();
+            return wanted.Where(knownSet.Contains).ToList();
         }
 
         private static double Percent(long part, long total) =>

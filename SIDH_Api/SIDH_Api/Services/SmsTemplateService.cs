@@ -54,6 +54,7 @@ namespace SIDH_Api.Services
                             Language = l.Language,
                             TemplateContent = l.TemplateContent,
                             IsActive = l.IsActive,
+                            ProviderTemplateName = l.ProviderTemplateName,
                         })
                         .ToList(),
                 })
@@ -206,6 +207,14 @@ namespace SIDH_Api.Services
 
             variant.TemplateContent = request.TemplateContent;
             variant.IsActive = request.IsActive;
+
+            // Not sent (an older screen) keeps the stored name; an empty value clears it.
+            if (request.ProviderTemplateName is not null)
+            {
+                string name = request.ProviderTemplateName.Trim();
+                variant.ProviderTemplateName = name.Length == 0 ? null : name;
+            }
+
             await _db.SaveChangesAsync(cancellationToken);
             await _audit.LogAsync(userId, "UpsertSmsTemplateLanguage", nameof(SmsTemplateLanguage), variant.TemplateLanguageId.ToString(), cancellationToken);
 
@@ -263,6 +272,7 @@ namespace SIDH_Api.Services
                             Language = l.Language,
                             TemplateContent = l.TemplateContent,
                             IsActive = l.IsActive,
+                            ProviderTemplateName = l.ProviderTemplateName,
                         })
                         .ToList(),
                 });

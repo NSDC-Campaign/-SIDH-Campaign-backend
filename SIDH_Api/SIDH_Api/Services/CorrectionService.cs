@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Corrections;
 using SIDH_Api.Entities;
@@ -128,40 +129,46 @@ namespace SIDH_Api.Services
             string reason = request.Reason.Trim();
             DateTime now = DateTime.UtcNow;
 
-            await using (var tx = await _db.Database.BeginTransactionAsync(cancellationToken))
+            // The changes are made to the tracked entities first, once. Then the save and commit run through the retry
+            // strategy, saving without accepting the changes until the commit succeeds, so a retry saves the same
+            // changes again instead of finding them already marked as saved.
+            foreach (CorrectionRules.Planned change in plan.Changes)
             {
-                foreach (CorrectionRules.Planned change in plan.Changes)
+                List<FormResponseDetail> rows = response.FormResponseDetails
+                    .Where(d => d.FieldName == change.Field).ToList();
+                if (rows.Count == 0)
                 {
-                    List<FormResponseDetail> rows = response.FormResponseDetails
-                        .Where(d => d.FieldName == change.Field).ToList();
-                    if (rows.Count == 0)
+                    response.FormResponseDetails.Add(new FormResponseDetail { FieldName = change.Field, FieldValue = change.NewValue });
+                }
+                else
+                {
+                    foreach (FormResponseDetail row in rows)
                     {
-                        response.FormResponseDetails.Add(new FormResponseDetail { FieldName = change.Field, FieldValue = change.NewValue });
+                        row.FieldValue = change.NewValue;
                     }
-                    else
-                    {
-                        foreach (FormResponseDetail row in rows)
-                        {
-                            row.FieldValue = change.NewValue;
-                        }
-                    }
-
-                    _db.ResponseCorrections.Add(new ResponseCorrection
-                    {
-                        ResponseId = response.ResponseId,
-                        FieldName = change.Field,
-                        OldValue = change.OldValue,
-                        NewValue = change.NewValue,
-                        Reason = reason,
-                        RequestReference = requestReference.Length > 100 ? requestReference[..100] : requestReference,
-                        CorrectedBy = userId > 0 ? userId : null,
-                        CorrectedDate = now,
-                    });
                 }
 
-                await _db.SaveChangesAsync(cancellationToken);
-                await tx.CommitAsync(cancellationToken);
+                _db.ResponseCorrections.Add(new ResponseCorrection
+                {
+                    ResponseId = response.ResponseId,
+                    FieldName = change.Field,
+                    OldValue = change.OldValue,
+                    NewValue = change.NewValue,
+                    Reason = reason,
+                    RequestReference = requestReference.Length > 100 ? requestReference[..100] : requestReference,
+                    CorrectedBy = userId > 0 ? userId : null,
+                    CorrectedDate = now,
+                });
             }
+
+            IExecutionStrategy strategy = _db.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+                await _db.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken);
+                await tx.CommitAsync(cancellationToken);
+            });
+            _db.ChangeTracker.AcceptAllChanges();
 
             // Counts and the Client's request number only: never the answers, which are personal data.
             await _audit.LogAsync(userId > 0 ? userId : null, CorrectAction, "FormResponse",

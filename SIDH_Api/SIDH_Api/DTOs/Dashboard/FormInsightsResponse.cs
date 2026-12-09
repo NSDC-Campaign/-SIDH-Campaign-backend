@@ -23,8 +23,20 @@ namespace SIDH_Api.DTOs.Dashboard
         /// <summary>Submissions per fill-in language.</summary>
         public List<ChartPoint> ResponsesByLanguage { get; set; } = new();
 
-        /// <summary>Candidate vs OzonetelAgent submissions.</summary>
+        /// <summary>Candidate vs Agent submissions.</summary>
         public List<ChartPoint> ResponsesBySource { get; set; } = new();
+
+        /// <summary>
+        /// Forms the candidates filled themselves, by the device they used (Android, iPhone / iPad, Keypad phone,
+        /// Computer, Unknown). Forms filled in by an agent on a call are left out: that is the agent's computer.
+        /// </summary>
+        public List<ChartPoint> ResponsesByDevice { get; set; } = new();
+
+        /// <summary>
+        /// Candidates who opened their form link, by device, for the campaigns in scope. Counts phones whose browser
+        /// could not run the form too, which is why it can be larger than <see cref="ResponsesByDevice"/>.
+        /// </summary>
+        public List<ChartPoint> OpensByDevice { get; set; } = new();
 
         /// <summary>
         /// Forms filled per campaign (always across all campaigns — the campaign
@@ -47,7 +59,7 @@ namespace SIDH_Api.DTOs.Dashboard
         /// <summary>TotalSubmitted / TotalSent as a 0–100 percentage.</summary>
         public double CompletionRate { get; set; }
 
-        /// <summary>Latest Ozonetel bulk pushes and their outcomes.</summary>
+        /// <summary>Latest dialer pushes and their outcomes.</summary>
         public List<UploadHealthItem> RecentUploads { get; set; } = new();
     }
 
@@ -86,14 +98,14 @@ namespace SIDH_Api.DTOs.Dashboard
         public double Rate { get; set; }
     }
 
-    /// <summary>One Ozonetel bulk push and how it fared.</summary>
+    /// <summary>One dialer push and how it fared.</summary>
     public class UploadHealthItem
     {
         public long UploadId { get; set; }
 
         public string CampaignName { get; set; } = string.Empty;
 
-        public string OzonetelCampaignName { get; set; } = string.Empty;
+        public string DialerCampaignName { get; set; } = string.Empty;
 
         public string Status { get; set; } = string.Empty;
 

@@ -26,16 +26,16 @@ namespace SIDH_Api.Integrations.Dialer
         public required string CampaignName { get; init; }
 
         /// <summary>
-        /// The campaign as the dialer knows it: Ozonetel's outbound campaign name, or Smartflo's dialer campaign ID.
-        /// Stored on the SIDH campaign (Campaigns.OzonetelCampaignName, whose name predates the second dialer).
+        /// The campaign as the dialer knows it (Smartflo's dialer campaign ID), stored on the SIDH campaign as
+        /// Campaigns.DialerCampaignName.
         /// </summary>
         public required string ProviderCampaign { get; init; }
 
         public required IReadOnlyList<DialerLead> Leads { get; init; }
 
         /// <summary>
-        /// The start of a full form link ("{App:PublicBaseUrl}/form/"), for a dialer that shows links as they are (Smartflo).
-        /// Ozonetel put its own prefix in front of the bare code, so it ignores this. Null when PublicBaseUrl is not set.
+        /// The start of a full form link ("{App:PublicBaseUrl}/form/"), put in front of each code so the dialer shows a
+        /// complete link. Null when PublicBaseUrl is not set.
         /// </summary>
         public string? FormLinkBase { get; init; }
     }
@@ -45,11 +45,8 @@ namespace SIDH_Api.Integrations.Dialer
     {
         public bool Success { get; init; }
 
-        /// <summary>The dialer's id for the batch, when it gives one (Ozonetel's transaction id, Smartflo's batch id).</summary>
+        /// <summary>The dialer's id for the batch, when it gives one (Smartflo's batch id).</summary>
         public string? TransactionId { get; init; }
-
-        /// <summary>True when the dialer reports the result later (Ozonetel's callback), so the upload starts as "Queued".</summary>
-        public bool CompletesLater { get; init; }
 
         public int RowCount { get; init; }
 
@@ -58,12 +55,11 @@ namespace SIDH_Api.Integrations.Dialer
         /// <summary>A plain instruction for the operator, such as a step the dialer needs done in its portal.</summary>
         public string? Note { get; init; }
 
-        public static DialerUploadResult Accepted(string? transactionId, int rowCount, bool completesLater, string? note = null) => new()
+        public static DialerUploadResult Accepted(string? transactionId, int rowCount, string? note = null) => new()
         {
             Success = true,
             TransactionId = transactionId,
             RowCount = rowCount,
-            CompletesLater = completesLater,
             Note = note,
         };
 
@@ -76,8 +72,8 @@ namespace SIDH_Api.Integrations.Dialer
     }
 
     /// <summary>
-    /// The outbound dialer that runs agent-assisted campaigns. Which one is used is the <c>Dialer:Provider</c> setting
-    /// ("Ozonetel" or "Smartflo"), so the application can move from one to the other without a code change.
+    /// The outbound dialer that runs agent-assisted campaigns (Tata Smartflo). Kept behind this interface so another
+    /// dialer can be added later without changing the push service.
     /// </summary>
     public interface IDialerClient
     {

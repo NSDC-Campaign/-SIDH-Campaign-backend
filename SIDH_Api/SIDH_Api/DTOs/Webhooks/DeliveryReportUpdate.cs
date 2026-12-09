@@ -19,5 +19,17 @@ namespace SIDH_Api.DTOs.Webhooks
         public DateTime? ReadDate { get; init; }
 
         public string? ErrorMessage { get; init; }
+
+        /// <summary>
+        /// The log row this update is for, when the provider echoed our own tracking value (WhatsApp on Tata Tele).
+        /// Takes precedence over <see cref="ProviderMessageId"/>.
+        /// </summary>
+        public long? LogId { get; init; }
+
+        /// <summary>
+        /// Unix seconds of the send attempt the update belongs to, from the same tracking value. An update for an
+        /// earlier attempt of a message that has since been sent again is ignored.
+        /// </summary>
+        public long? AttemptStamp { get; init; }
     }
 }

@@ -24,10 +24,10 @@ public partial class Campaign
     public int? SmsTemplateId { get; set; }
 
     /// <summary>
-    /// Name of the pre-created outbound campaign in the Ozonetel portal that receives
-    /// this campaign's bulk candidate data. Null = never pushed to Ozonetel.
+    /// The campaign in the outbound dialer (Smartflo dialer campaign ID) that receives
+    /// this campaign's candidates. Null = not set, so it cannot be pushed to the dialer.
     /// </summary>
-    public string? OzonetelCampaignName { get; set; }
+    public string? DialerCampaignName { get; set; }
 
     /// <summary>
     /// The campaign this one follows up (references Campaigns.CampaignId), as picked
@@ -68,9 +68,11 @@ public partial class Campaign
 
     public virtual ICollection<CampaignRecipient> CampaignRecipients { get; set; } = new List<CampaignRecipient>();
 
-    public virtual ICollection<OzonetelUpload> OzonetelUploads { get; set; } = new List<OzonetelUpload>();
+    public virtual ICollection<DialerUpload> DialerUploads { get; set; } = new List<DialerUpload>();
 
     public virtual ICollection<CampaignState> CampaignStates { get; set; } = new List<CampaignState>();
+
+    public virtual ICollection<CampaignLanguage> CampaignLanguages { get; set; } = new List<CampaignLanguage>();
 
     public virtual User? CreatedByNavigation { get; set; }
 

@@ -169,10 +169,37 @@ namespace SIDH_Api.Helpers
                 warnings.Add("Email:Password is not set, so password-reset e-mails cannot be sent.");
             }
 
-            if (string.Equals(configuration["WhatsApp:Provider"], "Ozonetel", StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(configuration["OzonetelWhatsApp:ApiKey"]))
+            if (string.Equals(configuration["Sms:Provider"], "TataTele", StringComparison.OrdinalIgnoreCase))
             {
-                warnings.Add("WhatsApp:Provider is Ozonetel but OzonetelWhatsApp:ApiKey is not set.");
+                if (string.IsNullOrWhiteSpace(configuration["TataSms:ApiKey"]))
+                {
+                    warnings.Add("Sms:Provider is TataTele but TataSms:ApiKey is not set, so no SMS can be sent.");
+                }
+
+                if (string.IsNullOrWhiteSpace(configuration["TataSms:WebhookSecret"]))
+                {
+                    warnings.Add("Sms:Provider is TataTele but TataSms:WebhookSecret is not set, so SMS delivery callbacks are refused.");
+                }
+            }
+
+            if (string.Equals(configuration["WhatsApp:Provider"], "TataTele", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(configuration["TataWhatsApp:ApiKey"]))
+                {
+                    warnings.Add("WhatsApp:Provider is TataTele but TataWhatsApp:ApiKey is not set, so no WhatsApp can be sent.");
+                }
+
+                if (string.IsNullOrWhiteSpace(configuration["TataWhatsApp:WebhookSecret"]))
+                {
+                    warnings.Add("WhatsApp:Provider is TataTele but TataWhatsApp:WebhookSecret is not set, so WhatsApp status "
+                                 + "callbacks and STOP replies are refused.");
+                }
+
+                if (string.IsNullOrWhiteSpace(configuration["TataWhatsApp:DefaultTemplateName"]))
+                {
+                    warnings.Add("WhatsApp:Provider is TataTele but TataWhatsApp:DefaultTemplateName is not set, so a WhatsApp "
+                                 + "campaign has no template to send.");
+                }
             }
 
             foreach (string warning in warnings)

@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Campaigns;
 using SIDH_Api.DTOs.NumberFlags;
@@ -24,7 +25,11 @@ namespace SIDH_Api.Services
         private readonly IStateService _states;
         private readonly ISuppressionService _suppressions;
         private readonly INumberFlagService _flags;
+        private readonly IMemoryCache _cache;
         private readonly ILogger<CampaignAudienceService> _logger;
+
+        /// <summary>How long the review's "didn't respond" group is kept for paging and searching through it.</summary>
+        private static readonly TimeSpan HeldBackCacheTime = TimeSpan.FromMinutes(1);
 
         public CampaignAudienceService(
             SidhContext db,
@@ -32,6 +37,7 @@ namespace SIDH_Api.Services
             IStateService states,
             ISuppressionService suppressions,
             INumberFlagService flags,
+            IMemoryCache cache,
             ILogger<CampaignAudienceService> logger)
         {
             _db = db;
@@ -39,6 +45,7 @@ namespace SIDH_Api.Services
             _states = states;
             _suppressions = suppressions;
             _flags = flags;
+            _cache = cache;
             _logger = logger;
         }
 
@@ -87,7 +94,8 @@ namespace SIDH_Api.Services
                     continue;
                 }
 
-                if (resolved.Pending.ContainsKey(candidate.ReferenceId) && !optedIn.Contains(candidate.ReferenceId))
+                // "Include all" lets the whole non-responder group through without listing it.
+                if (resolved.Pending.ContainsKey(candidate.ReferenceId) && !request.IncludeAllPending && !optedIn.Contains(candidate.ReferenceId))
                 {
                     excludedPending++;
                     continue;
@@ -128,9 +136,28 @@ namespace SIDH_Api.Services
                 .OrderBy(id => id)
                 .ToListAsync(cancellationToken);
 
+            // With target languages each candidate's language has to be worked out, so they are read rather than counted.
+            List<string> languages = await _db.CampaignLanguages.AsNoTracking()
+                .Where(cl => cl.CampaignId == campaignId)
+                .Select(cl => cl.LanguageCode)
+                .ToListAsync(cancellationToken);
+
             try
             {
-                int count = await _sidh.CountAsync(stateIds, cancellationToken);
+                int count;
+                if (languages.Count == 0)
+                {
+                    count = await _sidh.CountAsync(stateIds, cancellationToken);
+                }
+                else
+                {
+                    CampaignTargeting targeting = await CampaignTargeting.LoadAsync(_db, _states, campaignId, cancellationToken);
+                    IReadOnlyList<SidhCandidate> candidates = stateIds.Count == 0
+                        ? await _sidh.GetCandidatesAsync(cancellationToken)
+                        : await _sidh.GetCandidatesInStatesAsync(stateIds, cancellationToken);
+                    count = candidates.Count(targeting.Matches);
+                }
+
                 return ServiceResult<CampaignCandidateCount>.Ok(new CampaignCandidateCount { CampaignId = campaignId, StateIds = stateIds, InStates = count });
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -153,16 +180,21 @@ namespace SIDH_Api.Services
             page = Math.Max(1, page);
             pageSize = Math.Clamp(pageSize, 1, 100);
 
+            var timer = System.Diagnostics.Stopwatch.StartNew();
             Resolved resolved;
             try
             {
-                resolved = await ResolveCoreAsync(campaign, null, cancellationToken);
+                // Without the earlier campaigns' non-responders: that is a read of every open row of every other
+                // campaign, and the list needs it only for the rows it shows (below).
+                resolved = await ResolveCoreAsync(campaign, null, cancellationToken, loadPending: false);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "SIDH candidate fetch failed while listing candidates of campaign {CampaignId}.", campaignId);
                 return ServiceResult<CampaignCandidatePage>.Fail("Could not reach SIDH to resolve candidates.", StatusCodes.Status502BadGateway);
             }
+
+            long audienceMs = timer.ElapsedMilliseconds;
 
             // Search by reference ID or name, within the campaign's audience only.
             string term = (search ?? string.Empty).Trim();
@@ -171,6 +203,20 @@ namespace SIDH_Api.Services
                 : resolved.All.Where(c => c.ReferenceId.Contains(term, StringComparison.OrdinalIgnoreCase)
                                           || (c.FullName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
             List<SidhCandidate> found = matching.ToList();
+            List<SidhCandidate> pageRows = found.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+
+            // Which of the rows shown are earlier non-responders. A follow-up campaign has none (its rule already chose).
+            List<string> pageIds = pageRows.Select(c => c.ReferenceId).ToList();
+            Dictionary<string, CampaignPendingInfo> pending = resolved.Series is null && pageIds.Count > 0
+                ? await LoadPendingAsync(campaignId, pageIds, pageIds.ToHashSet(StringComparer.OrdinalIgnoreCase), cancellationToken)
+                : resolved.Pending;
+
+            if (timer.ElapsedMilliseconds > 2000)
+            {
+                _logger.LogInformation(
+                    "Listing candidates of campaign {CampaignId} took {Ms} ms (audience {AudienceMs} ms, {Count} in the audience).",
+                    campaignId, timer.ElapsedMilliseconds, audienceMs, resolved.All.Count);
+            }
 
             var result = new CampaignCandidatePage
             {
@@ -178,9 +224,7 @@ namespace SIDH_Api.Services
                 AudienceTotal = resolved.All.Count,
                 Page = page,
                 PageSize = pageSize,
-                Items = found
-                    .Skip((page - 1) * pageSize)
-                    .Take(pageSize)
+                Items = pageRows
                     .Select(c => new CampaignCandidateRow
                     {
                         ReferenceId = c.ReferenceId,
@@ -192,13 +236,107 @@ namespace SIDH_Api.Services
                         // The same order as the review: wrong number, already pushed, earlier non-responder, included.
                         Group = resolved.WrongNumber.ContainsKey(c.ReferenceId) ? "WrongNumber"
                             : resolved.AlreadySent.ContainsKey(c.ReferenceId) ? "AlreadyPushed"
-                            : resolved.Pending.ContainsKey(c.ReferenceId) ? "Pending"
+                            : pending.ContainsKey(c.ReferenceId) ? "Pending"
                             : "Included",
                     })
                     .ToList(),
             };
 
             return ServiceResult<CampaignCandidatePage>.Ok(result);
+        }
+
+        public async Task<ServiceResult<HeldBackPage>> GetPendingPageAsync(
+            int campaignId, HeldBackPageRequest request, CancellationToken cancellationToken = default)
+        {
+            Campaign? campaign = await _db.Campaigns.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
+            if (campaign is null)
+            {
+                return ServiceResult<HeldBackPage>.Fail($"Campaign {campaignId} was not found.", StatusCodes.Status404NotFound);
+            }
+
+            int page = Math.Max(1, request.Page);
+            int pageSize = Math.Clamp(request.PageSize, 1, 100);
+
+            // Working the group out means resolving the whole audience, so it is kept for a minute: turning pages and
+            // searching then cost nothing. The review asks afresh when it opens or its selection changes.
+            List<string> narrowed = Clean(request.ReferenceIds).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            string cacheKey = $"audience:pending:{campaignId}:{SelectionKey(narrowed)}";
+            if (request.Refresh || !_cache.TryGetValue(cacheKey, out List<PushCandidatePreview>? group) || group is null)
+            {
+                Resolved resolved;
+                try
+                {
+                    resolved = await ResolveCoreAsync(campaign, narrowed.Count > 0 ? narrowed : null, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "SIDH candidate fetch failed while listing held-back candidates of campaign {CampaignId}.", campaignId);
+                    return ServiceResult<HeldBackPage>.Fail("Could not reach SIDH to resolve candidates.", StatusCodes.Status502BadGateway);
+                }
+
+                group = PendingGroup(resolved);
+                _cache.Set(cacheKey, group, HeldBackCacheTime);
+            }
+
+            string term = (request.Search ?? string.Empty).Trim();
+            List<PushCandidatePreview> found = term.Length == 0
+                ? group
+                : group.Where(c => c.ReferenceId.Contains(term, StringComparison.OrdinalIgnoreCase)
+                                   || (c.Name?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+
+            return ServiceResult<HeldBackPage>.Ok(new HeldBackPage
+            {
+                Total = found.Count,
+                GroupTotal = group.Count,
+                Page = page,
+                PageSize = pageSize,
+                Items = found.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            });
+        }
+
+        /// <summary>
+        /// The "didn't respond to an earlier campaign" group, by the same precedence as the preview: a flagged number or
+        /// an earlier push by THIS campaign puts a candidate in those groups instead.
+        /// </summary>
+        private static List<PushCandidatePreview> PendingGroup(Resolved resolved)
+        {
+            var group = new List<PushCandidatePreview>();
+            foreach (SidhCandidate candidate in resolved.All)
+            {
+                if (resolved.WrongNumber.ContainsKey(candidate.ReferenceId)
+                    || resolved.AlreadySent.ContainsKey(candidate.ReferenceId)
+                    || !resolved.Pending.TryGetValue(candidate.ReferenceId, out CampaignPendingInfo? pending))
+                {
+                    continue;
+                }
+
+                group.Add(new PushCandidatePreview
+                {
+                    ReferenceId = candidate.ReferenceId,
+                    Name = candidate.FullName,
+                    State = candidate.State,
+                    HasPhone = !string.IsNullOrWhiteSpace(candidate.MobileNumber),
+                    PendingCampaignId = pending.CampaignId,
+                    PendingCampaignName = pending.CampaignName,
+                    PendingSentDate = pending.SentDate,
+                });
+            }
+
+            return group;
+        }
+
+        /// <summary>A short, stable key for a picker selection ("all" for none), so each selection is kept apart.</summary>
+        private static string SelectionKey(List<string> sortedIds)
+        {
+            if (sortedIds.Count == 0)
+            {
+                return "all";
+            }
+
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(string.Join('\n', sortedIds).ToUpperInvariant()));
+            return Convert.ToHexString(hash, 0, 12);
         }
 
         public async Task<ServiceResult<CampaignPushPreview>> GetPreviewAsync(
@@ -227,7 +365,7 @@ namespace SIDH_Api.Services
             var preview = new CampaignPushPreview
             {
                 CampaignId = campaignId,
-                OzonetelCampaignName = campaign.OzonetelCampaignName,
+                DialerCampaignName = campaign.DialerCampaignName,
                 TotalInStates = resolved.InStatesCount,
                 TotalInAudience = resolved.All.Count,
                 Series = resolved.Series,
@@ -331,20 +469,15 @@ namespace SIDH_Api.Services
         /// form but never submitted it.
         /// </summary>
         private async Task<Resolved> ResolveCoreAsync(
-            Campaign campaign, List<string>? referenceIds, CancellationToken cancellationToken)
+            Campaign campaign, List<string>? referenceIds, CancellationToken cancellationToken, bool loadPending = true)
         {
             int campaignId = campaign.CampaignId;
 
-            // Matching is id-based: the campaign's target StateIds against the
-            // candidate's state name resolved to its id at this boundary — SIDH only
-            // reports names, but the id is the unique key everywhere in this app.
-            HashSet<int> targetStateIds = (await _db.CampaignStates.AsNoTracking()
-                    .Where(cs => cs.CampaignId == campaignId)
-                    .Select(cs => cs.StateId)
-                    .ToListAsync(cancellationToken))
-                .ToHashSet();
-
-            IReadOnlyDictionary<string, int> stateIdByName = await _states.GetStateIdMapAsync(cancellationToken);
+            // The campaign's target states and languages. State matching is id-based: the candidate's state name is
+            // resolved to its id at this boundary where the source gives none. A candidate's language is their preferred
+            // language, else their state's.
+            CampaignTargeting targeting = await CampaignTargeting.LoadAsync(_db, _states, campaignId, cancellationToken);
+            HashSet<int> targetStateIds = targeting.StateIds;
 
             // Only the campaign's own states are read from SIDH (its state filter), unless the campaign follows up an
             // earlier one: that counts who is no longer in SIDH at all, which needs everyone. With the whole list already
@@ -355,23 +488,14 @@ namespace SIDH_Api.Services
                 ? await _sidh.GetCandidatesAsync(cancellationToken)
                 : await _sidh.GetCandidatesInStatesAsync(targetStateIds, cancellationToken);
 
-            // Prefer the id SIDH now reports directly; fall back to resolving the
-            // state name for older payloads without one.
-            List<SidhCandidate> inStates = allCandidates
-                .Where(c => targetStateIds.Count == 0
-                            || (c.StateId is int direct && targetStateIds.Contains(direct))
-                            || (c.StateId is null
-                                && c.State is not null
-                                && stateIdByName.TryGetValue(c.State.Trim(), out int sid)
-                                && targetStateIds.Contains(sid)))
-                .ToList();
+            List<SidhCandidate> inStates = allCandidates.Where(targeting.Matches).ToList();
 
             IEnumerable<SidhCandidate> query = inStates;
 
             // --- What THIS campaign has already done. The recipient row is written
             // before anything leaves, so row-existence alone means "a link was
             // minted", not "the candidate was reached" — SentDate is what marks a
-            // successful hand-over (an accepted Ozonetel batch, an accepted WhatsApp
+            // successful hand-over (an accepted dialer batch, an accepted WhatsApp
             // send), and rows from a failed one stay unstamped so they can be
             // contacted again without ceremony.
             var ownRows = await _db.CampaignRecipients.AsNoTracking()
@@ -522,31 +646,11 @@ namespace SIDH_Api.Services
                 };
             }
 
-            // Non-responders: reached by any OTHER campaign but never submitted its
-            // form. Ordered newest-first so the most recent campaign is reported.
-            var inScope = targets.Select(c => c.ReferenceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var pendingRows = await _db.CampaignRecipients.AsNoTracking()
-                .Where(r => r.CampaignId != campaignId && !r.FormSubmitted)
-                .OrderByDescending(r => r.SentDate)
-                .Select(r => new
-                {
-                    r.ReferenceId,
-                    r.CampaignId,
-                    CampaignName = r.Campaign.CampaignName,
-                    r.SentDate,
-                })
-                .ToListAsync(cancellationToken);
-
-            var pending = new Dictionary<string, CampaignPendingInfo>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in pendingRows)
-            {
-                if (!inScope.Contains(row.ReferenceId) || pending.ContainsKey(row.ReferenceId))
-                {
-                    continue;
-                }
-
-                pending[row.ReferenceId] = new CampaignPendingInfo(row.CampaignId, row.CampaignName, row.SentDate);
-            }
+            // Non-responders: reached by any OTHER campaign but never submitted its form. The candidate list asks for
+            // them only for the rows it shows (see GetCandidatePageAsync), not for the whole audience.
+            Dictionary<string, CampaignPendingInfo> pending = loadPending
+                ? await LoadPendingAsync(campaignId, null, targets.Select(c => c.ReferenceId).ToHashSet(StringComparer.OrdinalIgnoreCase), cancellationToken)
+                : new Dictionary<string, CampaignPendingInfo>(StringComparer.OrdinalIgnoreCase);
 
             return new Resolved
             {
@@ -558,6 +662,62 @@ namespace SIDH_Api.Services
                 OptedOut = excludedOptedOut,
                 WrongNumber = wrongNumber,
             };
+        }
+
+        /// <summary>
+        /// Candidates reached by another campaign who never submitted its form, each with the most recent such campaign.
+        /// <paramref name="onlyIds"/> limits the read to those candidates (a page of the list: a few index seeks)
+        /// instead of every open row of every other campaign.
+        /// </summary>
+        private async Task<Dictionary<string, CampaignPendingInfo>> LoadPendingAsync(
+            int campaignId, List<string>? onlyIds, HashSet<string> inScope, CancellationToken cancellationToken)
+        {
+            IQueryable<CampaignRecipient> rows = _db.CampaignRecipients.AsNoTracking()
+                .Where(r => r.CampaignId != campaignId && !r.FormSubmitted);
+            if (onlyIds is not null)
+            {
+                rows = rows.Where(r => onlyIds.Contains(r.ReferenceId));
+            }
+
+            // Three narrow columns, unsorted: the newest row per candidate is picked here, and each campaign's name is
+            // read once instead of joined onto every row.
+            var open = await rows
+                .Select(r => new { r.ReferenceId, r.CampaignId, r.SentDate })
+                .ToListAsync(cancellationToken);
+
+            var newest = new Dictionary<string, (int CampaignId, DateTime? SentDate)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in open)
+            {
+                if (!inScope.Contains(row.ReferenceId))
+                {
+                    continue;
+                }
+
+                // Newest sent first, never-sent last: the same pick as ordering by SentDate descending.
+                if (!newest.TryGetValue(row.ReferenceId, out var seen)
+                    || (row.SentDate is not null && (seen.SentDate is null || row.SentDate > seen.SentDate)))
+                {
+                    newest[row.ReferenceId] = (row.CampaignId, row.SentDate);
+                }
+            }
+
+            var pending = new Dictionary<string, CampaignPendingInfo>(StringComparer.OrdinalIgnoreCase);
+            if (newest.Count == 0)
+            {
+                return pending;
+            }
+
+            List<int> campaignIds = newest.Values.Select(v => v.CampaignId).Distinct().ToList();
+            Dictionary<int, string> names = await _db.Campaigns.AsNoTracking()
+                .Where(c => campaignIds.Contains(c.CampaignId))
+                .ToDictionaryAsync(c => c.CampaignId, c => c.CampaignName, cancellationToken);
+
+            foreach (var (referenceId, (id, sentDate)) in newest)
+            {
+                pending[referenceId] = new CampaignPendingInfo(id, names.GetValueOrDefault(id) ?? string.Empty, sentDate);
+            }
+
+            return pending;
         }
 
         private static HashSet<string> Clean(IEnumerable<string>? ids) =>

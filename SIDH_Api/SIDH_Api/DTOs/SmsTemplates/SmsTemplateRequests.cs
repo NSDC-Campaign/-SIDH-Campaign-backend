@@ -49,5 +49,13 @@ namespace SIDH_Api.DTOs.SmsTemplates
         public string TemplateContent { get; set; } = null!;
 
         public bool IsActive { get; set; } = true;
+
+        /// <summary>
+        /// Name of this language's DLT template in the Tata Tele SMS Template Manager. Left out keeps the stored name; an
+        /// empty value clears it. The variables in
+        /// <see cref="TemplateContent"/> must be in the same order as in the DLT-approved text.
+        /// </summary>
+        [StringLength(100)]
+        public string? ProviderTemplateName { get; set; }
     }
 }

@@ -33,6 +33,35 @@ namespace SIDH_Api.Services
             return ServiceResult<IReadOnlyList<StateDto>>.Ok(states);
         }
 
+        public async Task<ServiceResult<IReadOnlyList<LanguageDto>>> GetLanguagesAsync(CancellationToken cancellationToken = default)
+        {
+            var languages = await _db.Languages.AsNoTracking()
+                .Where(l => l.LanguageCode != null && l.LanguageCode != "")
+                .Select(l => new { l.LanguageCode, l.LanguageName })
+                .ToListAsync(cancellationToken);
+            var states = await _db.States.AsNoTracking()
+                .Where(s => s.IsActive && s.LanguageCode != null)
+                .OrderBy(s => s.StateName)
+                .Select(s => new { s.StateName, s.LanguageCode })
+                .ToListAsync(cancellationToken);
+
+            List<LanguageDto> result = languages
+                .GroupBy(l => l.LanguageCode!.Trim().ToLowerInvariant())
+                .Select(g => new LanguageDto
+                {
+                    Code = g.Key,
+                    Name = g.Select(l => l.LanguageName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key,
+                    States = states
+                        .Where(s => string.Equals(s.LanguageCode!.Trim(), g.Key, StringComparison.OrdinalIgnoreCase))
+                        .Select(s => s.StateName)
+                        .ToList(),
+                })
+                .OrderBy(l => l.Name)
+                .ToList();
+
+            return ServiceResult<IReadOnlyList<LanguageDto>>.Ok(result);
+        }
+
         public async Task<IReadOnlyDictionary<string, int>> GetStateIdMapAsync(CancellationToken cancellationToken = default)
         {
             List<State> rows = await _db.States.AsNoTracking()

@@ -47,21 +47,29 @@ public partial class SidhContext : DbContext
 
     public virtual DbSet<FormResponse> FormResponses { get; set; }
 
+    public virtual DbSet<FormOpen> FormOpens { get; set; }
+
     public virtual DbSet<FormResponseDetail> FormResponseDetails { get; set; }
 
     public virtual DbSet<Ivrslog> Ivrslogs { get; set; }
 
     public virtual DbSet<Language> Languages { get; set; }
 
-    public virtual DbSet<OzonetelUpload> OzonetelUploads { get; set; }
+    public virtual DbSet<DialerUpload> DialerUploads { get; set; }
 
     public virtual DbSet<State> States { get; set; }
+
+    public virtual DbSet<CandidateImport> CandidateImports { get; set; }
+
+    public virtual DbSet<CampaignRun> CampaignRuns { get; set; }
 
     public virtual DbSet<SmsTemplateMaster> SmsTemplateMasters { get; set; }
 
     public virtual DbSet<SmsTemplateLanguage> SmsTemplateLanguages { get; set; }
 
     public virtual DbSet<CampaignState> CampaignStates { get; set; }
+
+    public virtual DbSet<CampaignLanguage> CampaignLanguages { get; set; }
 
     public virtual DbSet<Permission> Permissions { get; set; }
 
@@ -225,7 +233,7 @@ public partial class SidhContext : DbContext
 
             entity.Property(e => e.CampaignName).HasMaxLength(200);
             entity.Property(e => e.Channel).HasMaxLength(30);
-            entity.Property(e => e.OzonetelCampaignName).HasMaxLength(200);
+            entity.Property(e => e.DialerCampaignName).HasMaxLength(200);
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(sysutcdatetime())");
             entity.Property(e => e.AudienceMode).HasMaxLength(20);
             entity.Property(e => e.LawfulBasis).HasMaxLength(30).HasDefaultValue("NotStated");
@@ -260,6 +268,56 @@ public partial class SidhContext : DbContext
                 .HasConstraintName("FK_Campaigns_SMSTemplateMaster");
         });
 
+        modelBuilder.Entity<CampaignRun>(entity =>
+        {
+            entity.HasKey(e => e.CampaignRunId);
+            entity.ToTable("CampaignRuns");
+            entity.Property(e => e.Channel).HasMaxLength(20);
+            entity.Property(e => e.Status).HasMaxLength(20);
+            entity.Property(e => e.LastReferenceId).HasMaxLength(200);
+            entity.Property(e => e.StoppedReason).HasMaxLength(1000);
+            entity.Property(e => e.LastError).HasMaxLength(1000);
+            entity.Property(e => e.LeaseOwner).HasMaxLength(100);
+            entity.Property(e => e.CreatedDate).HasDefaultValueSql("(sysutcdatetime())");
+            entity.Property(e => e.UpdatedDate).HasDefaultValueSql("(sysutcdatetime())");
+
+            entity.HasOne(d => d.Campaign).WithMany()
+                .HasForeignKey(d => d.CampaignId)
+                .OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("FK_CampaignRuns_Campaign");
+        });
+
+        modelBuilder.Entity<CandidateImport>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.ToTable("CandidateImport");
+            entity.Property(e => e.SchemeName).HasColumnName("scheme_name");
+            entity.Property(e => e.SubSchemeName).HasColumnName("sub_scheme_name");
+            entity.Property(e => e.TrainingType).HasColumnName("training_type");
+            entity.Property(e => e.TcId).HasColumnName("tc_id");
+            entity.Property(e => e.TpId).HasColumnName("tp_id");
+            entity.Property(e => e.TpName).HasColumnName("tp_name");
+            entity.Property(e => e.TcName).HasColumnName("tc_name");
+            entity.Property(e => e.TcState).HasColumnName("tc_state");
+            entity.Property(e => e.TcDistrict).HasColumnName("tc_district");
+            entity.Property(e => e.TcCDate).HasColumnName("tc_c_date");
+            entity.Property(e => e.QpCode).HasColumnName("qp_code");
+            entity.Property(e => e.SectorName).HasColumnName("sector_name");
+            entity.Property(e => e.JobRole).HasColumnName("job_role");
+            entity.Property(e => e.BatchId).HasColumnName("batch_id");
+            entity.Property(e => e.TrackBatch).HasColumnName("track_batch");
+            entity.Property(e => e.BatchStartDate).HasColumnName("batch_start_date");
+            entity.Property(e => e.BatchEndDate).HasColumnName("batch_end_date");
+            entity.Property(e => e.FirstCertifiedDate).HasColumnName("first_certified_date");
+            entity.Property(e => e.CandidateId).HasColumnName("candidate_id");
+            entity.Property(e => e.CandidateName).HasColumnName("candidate_name");
+            entity.Property(e => e.CandidateState).HasColumnName("candidate_state");
+            entity.Property(e => e.Gender).HasColumnName("gender");
+            entity.Property(e => e.Phone).HasColumnName("phone");
+            entity.Property(e => e.PreferredLanguage).HasColumnName("preferred_language");
+            entity.Property(e => e.ImportedAt).HasDefaultValueSql("(sysutcdatetime())");
+        });
+
         modelBuilder.Entity<State>(entity =>
         {
             entity.HasKey(e => e.StateId);
@@ -288,6 +346,7 @@ public partial class SidhContext : DbContext
             entity.ToTable("SMSTemplateLanguage");
             entity.Property(e => e.Language).HasMaxLength(20);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
+            entity.Property(e => e.ProviderTemplateName).HasMaxLength(100);
             entity.HasIndex(e => new { e.TemplateId, e.Language }, "IX_SMSTemplateLanguage_Template_Language");
 
             entity.HasOne(d => d.Template).WithMany(p => p.SmsTemplateLanguages)
@@ -310,6 +369,18 @@ public partial class SidhContext : DbContext
                 .HasForeignKey(d => d.StateId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("FK_CampaignStates_States");
+        });
+
+        modelBuilder.Entity<CampaignLanguage>(entity =>
+        {
+            entity.HasKey(e => new { e.CampaignId, e.LanguageCode });
+            entity.ToTable("CampaignLanguages");
+            entity.Property(e => e.LanguageCode).HasMaxLength(10);
+
+            entity.HasOne(d => d.Campaign).WithMany(p => p.CampaignLanguages)
+                .HasForeignKey(d => d.CampaignId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_CampaignLanguages_Campaigns");
         });
 
         modelBuilder.Entity<CampaignRecipient>(entity =>
@@ -452,12 +523,29 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.LanguageName).HasMaxLength(50);
         });
 
-        modelBuilder.Entity<OzonetelUpload>(entity =>
+        modelBuilder.Entity<FormOpen>(entity =>
+        {
+            entity.HasKey(e => e.FormOpenId);
+            entity.ToTable("FormOpens");
+
+            entity.Property(e => e.ReferenceId).HasMaxLength(100);
+            entity.Property(e => e.DeviceGroup).HasMaxLength(20);
+            entity.Property(e => e.UserAgent).HasMaxLength(100);
+
+            entity.HasIndex(e => new { e.CampaignId, e.ReferenceId, e.DeviceGroup }, "UX_FormOpens_Campaign_Reference_Device").IsUnique();
+
+            entity.HasOne(d => d.Campaign).WithMany()
+                .HasForeignKey(d => d.CampaignId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_FormOpens_Campaigns");
+        });
+
+        modelBuilder.Entity<DialerUpload>(entity =>
         {
             entity.HasKey(e => e.UploadId);
-            entity.ToTable("OzonetelUploads");
+            entity.ToTable("DialerUploads");
 
-            entity.Property(e => e.OzonetelCampaignName).HasMaxLength(200);
+            entity.Property(e => e.DialerCampaignName).HasMaxLength(200);
             entity.Property(e => e.TransactionId).HasMaxLength(100);
             entity.Property(e => e.Status).HasMaxLength(30);
             entity.Property(e => e.FailedFilePath).HasMaxLength(1000);
@@ -465,12 +553,12 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(sysutcdatetime())");
 
             // The callback reconciles by transaction id, so it is the lookup key.
-            entity.HasIndex(e => e.TransactionId, "IX_OzonetelUploads_TransactionId");
+            entity.HasIndex(e => e.TransactionId, "IX_DialerUploads_TransactionId");
 
-            entity.HasOne(d => d.Campaign).WithMany(p => p.OzonetelUploads)
+            entity.HasOne(d => d.Campaign).WithMany(p => p.DialerUploads)
                 .HasForeignKey(d => d.CampaignId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
-                .HasConstraintName("FK_OzonetelUploads_Campaigns");
+                .HasConstraintName("FK_DialerUploads_Campaigns");
         });
 
         modelBuilder.Entity<Permission>(entity =>

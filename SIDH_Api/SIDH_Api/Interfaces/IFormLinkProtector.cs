@@ -7,8 +7,8 @@ namespace SIDH_Api.Interfaces
     /// candidate PII — and is AES-256-GCM encrypted with a server-side key, so the
     /// URL is meaningless to anyone without this application's config.
     ///
-    /// The encoded value is strictly alphanumeric (Base32, RFC 4648): Ozonetel
-    /// substitutes it into outbound messages and accepts alphanumeric characters
+    /// The encoded value is strictly alphanumeric (Base32, RFC 4648): some messaging and dialer systems
+    /// substitute it into outbound messages and accept alphanumeric characters
     /// only there.
     /// </summary>
     public interface IFormLinkProtector

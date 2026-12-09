@@ -2,7 +2,6 @@
 using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Campaigns;
-using SIDH_Api.DTOs.Webhooks;
 using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Integrations.Dialer;
@@ -12,22 +11,21 @@ using SIDH_Api.Interfaces;
 namespace SIDH_Api.Services
 {
     /// <summary>
-    /// Bridges a SIDH campaign to the client's Ozonetel outbound campaign: resolves
-    /// candidates from SIDH, mints each one's personalized form URLs, and uploads
-    /// phone + URLs in throttled batches. Ozonetel then runs the communication and
-    /// its agents open the agent URL during calls.
+    /// Bridges a SIDH campaign to its campaign in the outbound dialer (Tata Smartflo): resolves candidates from SIDH,
+    /// mints each one's personalized form URLs, and uploads phone + URLs in throttled batches. The dialer's agents
+    /// then call the candidates and open the agent URL during the call.
     ///
     /// Candidate PII never lands in our database: the phone number and name are used
     /// in memory to build the upload row, and only the opaque ReferenceId/token are
     /// persisted.
     /// </summary>
-    public class OzonetelCampaignService : IOzonetelCampaignService
+    public class DialerPushService : IDialerPushService
     {
         /// <summary>The most candidates one push call can be set to send (Dialer:PushChunkSize, default 1000).</summary>
         public const int MaxPushChunkSize = 5000;
 
         private readonly int _chunkSize;
-        private const string StatusQueued = "Queued";
+        private const string StatusQueued = "Queued"; // a recipient handed to the dialer
         private const string StatusCompleted = "Completed";
         private const string StatusFailed = "Failed";
 
@@ -39,9 +37,9 @@ namespace SIDH_Api.Services
         private readonly AppSettings _app;
         private readonly IAuditService _audit;
         private readonly CampaignRulesSettings _rules;
-        private readonly ILogger<OzonetelCampaignService> _logger;
+        private readonly ILogger<DialerPushService> _logger;
 
-        public OzonetelCampaignService(
+        public DialerPushService(
             SidhContext db,
             ICampaignAudienceService audience,
             ICampaignRecipientService recipients,
@@ -51,7 +49,7 @@ namespace SIDH_Api.Services
             IAuditService audit,
             IOptions<CampaignRulesSettings> rules,
             IOptions<DialerSettings> dialerSettings,
-            ILogger<OzonetelCampaignService> logger)
+            ILogger<DialerPushService> logger)
         {
             _db = db;
             _audience = audience;
@@ -65,37 +63,36 @@ namespace SIDH_Api.Services
             _logger = logger;
         }
 
-        public async Task<ServiceResult<OzonetelPushResult>> PushAsync(
-            int campaignId, OzonetelPushRequest request, int userId, CancellationToken cancellationToken = default)
+        public async Task<ServiceResult<DialerPushResult>> PushAsync(
+            int campaignId, DialerPushRequest request, int userId, CancellationToken cancellationToken = default)
         {
             Campaign? campaign = await _db.Campaigns.AsNoTracking()
                 .FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
             if (campaign is null)
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     $"Campaign {campaignId} was not found.", StatusCodes.Status404NotFound);
             }
 
-            // A WhatsApp campaign is sent by this app through Ozonetel's WhatsApp
-            // API (one send per candidate via /execute); it never goes through the
-            // CloudAgent bulk upload, so a push here would only fail at Ozonetel.
+            // A WhatsApp campaign is sent by this app itself (one send per candidate via /execute); it never goes
+            // through the dialer.
             if (string.Equals(campaign.Channel, CampaignChannel.WhatsApp, StringComparison.OrdinalIgnoreCase))
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     "WhatsApp campaigns are sent directly through the WhatsApp API, not pushed to the dialer. Use Execute (Send WhatsApp) instead.",
                     StatusCodes.Status400BadRequest);
             }
 
             if (campaign.FormId is null)
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     "This campaign has no form attached, so a form link cannot be generated. Attach a form first (Edit campaign).",
                     StatusCodes.Status400BadRequest);
             }
 
-            if (string.IsNullOrWhiteSpace(campaign.OzonetelCampaignName))
+            if (string.IsNullOrWhiteSpace(campaign.DialerCampaignName))
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     $"This campaign has no dialer campaign set. Enter {_dialer.CampaignReferenceHelp} (Edit campaign).",
                     StatusCodes.Status400BadRequest);
             }
@@ -103,7 +100,7 @@ namespace SIDH_Api.Services
             if (!_dialer.IsConfigured)
             {
                 // A server setting is missing, not a fault in the request: 503, with what to ask for.
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     $"The dialer is not set up on the server ({_dialer.ProviderName} API token missing). Ask an administrator to set it.",
                     StatusCodes.Status503ServiceUnavailable);
             }
@@ -114,23 +111,23 @@ namespace SIDH_Api.Services
             if (!CampaignStatus.CanSend(campaign.Status))
             {
                 _logger.LogWarning(
-                    "Ozonetel push refused: campaign {CampaignId} is {Status}.", campaignId, campaign.Status);
-                return ServiceResult<OzonetelPushResult>.Fail(
+                    "Dialer push refused: campaign {CampaignId} is {Status}.", campaignId, campaign.Status);
+                return ServiceResult<DialerPushResult>.Fail(
                     CampaignStatus.SendBlockedMessage(campaign.Status), StatusCodes.Status409Conflict);
             }
 
             // Why this campaign may contact people (lawful basis) and the rule that promotion needs consent.
             if (CampaignBasis.RunBlockedReason(campaign.LawfulBasis, campaign.MessageClass, _rules.RequireLawfulBasis) is { } blocked)
             {
-                _logger.LogWarning("Ozonetel push refused: campaign {CampaignId}: {Reason}", campaignId, blocked);
-                return ServiceResult<OzonetelPushResult>.Fail(blocked, StatusCodes.Status409Conflict);
+                _logger.LogWarning("Dialer push refused: campaign {CampaignId}: {Reason}", campaignId, blocked);
+                return ServiceResult<DialerPushResult>.Fail(blocked, StatusCodes.Status409Conflict);
             }
 
             // Nothing ticked pushes nobody: the operator either ticks candidates or chooses "Select all" in the picker.
             // (An empty selection used to mean everyone, which one careless click could turn into lakhs of calls.)
             if (!request.SelectAll && (request.ReferenceIds is null || request.ReferenceIds.All(string.IsNullOrWhiteSpace)))
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     "Select the candidates to push, or choose \"Select all\" in the candidate list.", StatusCodes.Status400BadRequest);
             }
 
@@ -143,15 +140,15 @@ namespace SIDH_Api.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "SIDH candidate fetch failed while pushing campaign {CampaignId} to Ozonetel.", campaignId);
-                return ServiceResult<OzonetelPushResult>.Fail(
+                _logger.LogError(ex, "SIDH candidate fetch failed while pushing campaign {CampaignId} to the dialer.", campaignId);
+                return ServiceResult<DialerPushResult>.Fail(
                     "Could not reach SIDH to resolve candidates.", StatusCodes.Status502BadGateway);
             }
 
             List<SidhCandidate> targets = audience.Targets;
             if (targets.Count == 0)
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     audience.EmptyReason("push", "pushed to the dialer"), StatusCodes.Status400BadRequest);
             }
 
@@ -169,10 +166,10 @@ namespace SIDH_Api.Services
             }
 
             // --- Build one upload row per reachable candidate.
-            var result = new OzonetelPushResult
+            var result = new DialerPushResult
             {
                 CampaignId = campaignId,
-                OzonetelCampaignName = campaign.OzonetelCampaignName,
+                DialerCampaignName = campaign.DialerCampaignName,
                 TotalCandidates = targets.Count,
                 ExcludedPending = audience.ExcludedPending,
                 ExcludedAlreadyPushed = audience.ExcludedAlreadySent,
@@ -197,7 +194,7 @@ namespace SIDH_Api.Services
             {
                 if (string.IsNullOrWhiteSpace(candidate.MobileNumber))
                 {
-                    // Nothing for Ozonetel to dial or message.
+                    // Nothing for the dialer to call.
                     result.SkippedNoPhone++;
                     continue;
                 }
@@ -205,15 +202,9 @@ namespace SIDH_Api.Services
                 // The campaign's channel is sealed into the link, so a submission
                 // reports the channel it was actually delivered on even if the
                 // campaign is edited afterwards.
-                // Two independent codes, not one code plus a "?src=agent" suffix.
-                // Ozonetel accepts alphanumeric characters only in the value it
-                // substitutes, which rules out a query string — and sealing the
-                // agent marker inside the encrypted payload also stops a candidate
-                // appending it to their own link to have the submission recorded as
-                // agent-assisted.
-                //
-                // No leading slash: the value must be purely alphanumeric, so
-                // Ozonetel's configured prefix has to end with "/form/".
+                // Two independent codes, not one code plus a "?src=agent" suffix: sealing the agent marker inside the
+                // encrypted payload stops a candidate appending it to their own link to have the submission recorded as
+                // agent-assisted. Each code is purely alphanumeric; the dialer gets it as a full link (FormLinkBase + code).
                 string candidateUrl = _links.Protect(
                     campaignId, candidate.ReferenceId, campaign.Channel, isAgent: false);
                 string agentUrl = _links.Protect(
@@ -228,21 +219,11 @@ namespace SIDH_Api.Services
                     // The dialer shows the agent link on the agent's screen.
                     AgentUrl = agentUrl,
                 });
-                //leads.Add(new OzonetelLead
-                //{
-                //    ReferenceId = candidate.ReferenceId,
-                //    PhoneNumber = candidate.MobileNumber,
-                //    Name = candidate.FullName,
-                //    CandidateUrl = candidateUrl,
-                //    // Ozonetel picks the column that suits the campaign they run:
-                //    // agent calling uses AgentUrl, SMS/WhatsApp uses CandidateUrl.
-                //    AgentUrl = agentUrl,
-                //});
             }
 
             if (leads.Count == 0)
             {
-                return ServiceResult<OzonetelPushResult>.Fail(
+                return ServiceResult<DialerPushResult>.Fail(
                     "None of the matched candidates has a reachable number in SIDH.", StatusCodes.Status400BadRequest);
             }
 
@@ -264,28 +245,27 @@ namespace SIDH_Api.Services
                 {
                     CampaignId = campaignId,
                     CampaignName = campaign.CampaignName,
-                    ProviderCampaign = campaign.OzonetelCampaignName,
+                    ProviderCampaign = campaign.DialerCampaignName,
                     Leads = batch,
                     FormLinkBase = string.IsNullOrWhiteSpace(_app.PublicBaseUrl) ? null : _app.PublicBaseUrl.TrimEnd('/') + "/form/",
                 }, cancellationToken);
                 providerNote = upload.Note ?? providerNote;
 
-                var record = new OzonetelUpload
+                var record = new DialerUpload
                 {
                     CampaignId = campaignId,
-                    OzonetelCampaignName = campaign.OzonetelCampaignName,
+                    DialerCampaignName = campaign.DialerCampaignName,
                     TransactionId = upload.TransactionId,
-                    // A dialer that reports back later (Ozonetel's callback) starts as Queued; one that answers at once is Completed.
-                    Status = upload.Success ? (upload.CompletesLater ? StatusQueued : StatusCompleted) : StatusFailed,
+                    Status = upload.Success ? StatusCompleted : StatusFailed,
                     TotalRows = batch.Count,
                     ErrorMessage = upload.Success ? null : Truncate(upload.ErrorMessage, 1000),
                     CreatedDate = DateTime.UtcNow,
-                    CompletedDate = upload.Success && upload.CompletesLater ? null : DateTime.UtcNow,
-                    NumbersProcessed = upload.Success && !upload.CompletesLater ? batch.Count : null,
+                    CompletedDate = DateTime.UtcNow,
+                    NumbersProcessed = upload.Success ? batch.Count : null,
                     CreatedBy = userId > 0 ? userId : null,
                 };
 
-                _db.OzonetelUploads.Add(record);
+                _db.DialerUploads.Add(record);
                 await _db.SaveChangesAsync(cancellationToken);
 
                 if (upload.Success)
@@ -293,7 +273,7 @@ namespace SIDH_Api.Services
                     result.QueuedRows += batch.Count;
 
                     // Mark the batch as handed over. This is the only record that
-                    // Ozonetel actually accepted a candidate — the recipient row
+                    // the dialer actually accepted a candidate — the recipient row
                     // itself was written earlier, before anything left — so a failed
                     // batch stays unstamped and can be pushed again freely.
                     await MarkBatchQueuedAsync(campaignId, batch, cancellationToken);
@@ -306,10 +286,10 @@ namespace SIDH_Api.Services
                 result.Uploads.Add(Map(record));
             }
 
-            await _audit.LogAsync(userId, "PushCampaignToOzonetel", nameof(Campaign), campaignId.ToString(), cancellationToken);
+            await _audit.LogAsync(userId, "PushCampaignToDialer", nameof(Campaign), campaignId.ToString(), cancellationToken);
             _logger.LogInformation(
                 "Pushed campaign {CampaignId} to {Dialer} campaign {DialerCampaign}: {Queued} queued, {Failed} failed, {Skipped} skipped (no phone).",
-                campaignId, _dialer.ProviderName, campaign.OzonetelCampaignName, result.QueuedRows, result.FailedRows, result.SkippedNoPhone);
+                campaignId, _dialer.ProviderName, campaign.DialerCampaignName, result.QueuedRows, result.FailedRows, result.SkippedNoPhone);
 
             result.ProviderNote = providerNote;
 
@@ -317,69 +297,34 @@ namespace SIDH_Api.Services
                 ? $"Queued {result.QueuedRows} candidate(s) with {_dialer.ProviderName}."
                 : $"Queued {result.QueuedRows}, failed {result.FailedRows} of {leads.Count} row(s).";
 
-            return ServiceResult<OzonetelPushResult>.Ok(result, message);
+            return ServiceResult<DialerPushResult>.Ok(result, message);
         }
 
         public Task<ServiceResult<CampaignPushPreview>> GetPushPreviewAsync(
-            int campaignId, OzonetelPushRequest request, CancellationToken cancellationToken = default)
+            int campaignId, DialerPushRequest request, CancellationToken cancellationToken = default)
         {
             // The review step is channel-neutral; kept here so the existing
             // push-preview route keeps working for older clients.
             return _audience.GetPreviewAsync(campaignId, request, cancellationToken);
         }
 
-        public async Task<ServiceResult<IReadOnlyList<OzonetelUploadResponse>>> GetUploadsAsync(
+        public async Task<ServiceResult<IReadOnlyList<DialerUploadResponse>>> GetUploadsAsync(
             int campaignId, CancellationToken cancellationToken = default)
         {
-            List<OzonetelUpload> uploads = await _db.OzonetelUploads.AsNoTracking()
+            List<DialerUpload> uploads = await _db.DialerUploads.AsNoTracking()
                 .Where(u => u.CampaignId == campaignId)
                 .OrderByDescending(u => u.CreatedDate)
                 .Take(50)
                 .ToListAsync(cancellationToken);
 
-            IReadOnlyList<OzonetelUploadResponse> items = uploads.Select(Map).ToList();
-            return ServiceResult<IReadOnlyList<OzonetelUploadResponse>>.Ok(items);
-        }
-
-        public async Task<int> ApplyUploadCallbackAsync(
-            OzonetelUploadCallback callback, CancellationToken cancellationToken = default)
-        {
-            OzonetelUpload? upload = await _db.OzonetelUploads
-                .FirstOrDefaultAsync(u => u.TransactionId == callback.TransactionId, cancellationToken);
-
-            if (upload is null)
-            {
-                _logger.LogWarning(
-                    "Ozonetel upload callback for unknown transaction {TransactionId}.", callback.TransactionId);
-                return 0;
-            }
-
-            upload.NumbersProcessed = callback.NumbersProcessed;
-            upload.NumbersNotProcessed = callback.NumbersNotProcessed;
-            upload.FailedFilePath = Truncate(callback.FailedFilePath, 1000);
-            upload.CompletedDate = DateTime.UtcNow;
-            upload.Status = string.Equals(callback.Status, "failure", StringComparison.OrdinalIgnoreCase)
-                ? StatusFailed
-                : StatusCompleted;
-
-            if (upload.Status == StatusFailed)
-            {
-                upload.ErrorMessage = Truncate(callback.Message, 1000);
-            }
-
-            await _db.SaveChangesAsync(cancellationToken);
-
-            _logger.LogInformation(
-                "Ozonetel upload {TransactionId} completed: {Processed} processed, {NotProcessed} not processed.",
-                callback.TransactionId, callback.NumbersProcessed, callback.NumbersNotProcessed);
-
-            return 1;
+            IReadOnlyList<DialerUploadResponse> items = uploads.Select(Map).ToList();
+            return ServiceResult<IReadOnlyList<DialerUploadResponse>>.Ok(items);
         }
 
         // --------------------------------------------------------------- Helpers
 
         /// <summary>
-        /// Records that Ozonetel took these candidates: DeliveryStatus becomes Queued,
+        /// Records that the dialer took these candidates: DeliveryStatus becomes Queued,
         /// SentDate is stamped, and the link they were given is kept. Until this runs
         /// a recipient row only means "a link was minted for them", which is why a
         /// re-push is judged on SentDate.
@@ -406,7 +351,7 @@ namespace SIDH_Api.Services
                 row.SentDate = now;
 
                 // The link the candidate will actually receive. Recorded only once
-                // Ozonetel has accepted the batch, so a rejected push leaves no
+                // the dialer has accepted the batch, so a rejected push leaves no
                 // trace of a link nobody was ever given. A deliberate re-push mints
                 // a new one and overwrites this — the latest is the live link.
                 if (codes.TryGetValue(row.ReferenceId, out string? code))
@@ -424,10 +369,10 @@ namespace SIDH_Api.Services
             }
         }
 
-        private static OzonetelUploadResponse Map(OzonetelUpload u) => new()
+        private static DialerUploadResponse Map(DialerUpload u) => new()
         {
             UploadId = u.UploadId,
-            OzonetelCampaignName = u.OzonetelCampaignName,
+            DialerCampaignName = u.DialerCampaignName,
             TransactionId = u.TransactionId,
             Status = u.Status,
             TotalRows = u.TotalRows,

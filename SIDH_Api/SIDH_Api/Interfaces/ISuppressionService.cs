@@ -21,6 +21,9 @@ namespace SIDH_Api.Interfaces
         /// <summary>The person asked, through their own form link: all channels, no staff user.</summary>
         Task<ServiceResult<SuppressionResponse>> AddFromCandidateAsync(string referenceId, CancellationToken cancellationToken = default);
 
+        /// <summary>The person replied STOP (or another opt-out word) on WhatsApp: WhatsApp only, no staff user.</summary>
+        Task<ServiceResult<SuppressionResponse>> AddFromWhatsAppReplyAsync(string referenceId, CancellationToken cancellationToken = default);
+
         Task<ServiceResult<string>> RemoveAsync(long suppressionId, RemoveSuppressionRequest request, int userId, CancellationToken cancellationToken = default);
 
         Task<ServiceResult<PagedResult<SuppressionResponse>>> ListAsync(SuppressionQueryParameters query, CancellationToken cancellationToken = default);

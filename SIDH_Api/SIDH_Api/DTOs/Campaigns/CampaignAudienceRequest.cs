@@ -4,7 +4,7 @@ namespace SIDH_Api.DTOs.Campaigns
 {
     /// <summary>
     /// The audience controls shared by every way of contacting a campaign's
-    /// candidates — pushing to Ozonetel, sending WhatsApp, and (later) SMS. The
+    /// candidates — pushing to the dialer, sending WhatsApp, and SMS. The
     /// server resolves the same audience from the same rules whichever channel
     /// carries the message, so the operator sees one review step everywhere.
     /// </summary>
@@ -47,6 +47,12 @@ namespace SIDH_Api.DTOs.Campaigns
         /// push then requires either this or a non-empty <see cref="ReferenceIds"/>: nothing ticked pushes nobody.
         /// </summary>
         public bool SelectAll { get; set; }
+
+        /// <summary>
+        /// Include every non-responder from an earlier campaign (the whole held-back group, not only the names shown),
+        /// without listing them. Safe across a push in chunks: once pushed they count as already pushed and drop out.
+        /// </summary>
+        public bool IncludeAllPending { get; set; }
 
         /// <summary>
         /// Preview only: return the counts of each group and only the first few names of each, instead of every

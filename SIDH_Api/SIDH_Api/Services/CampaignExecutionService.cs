@@ -38,6 +38,7 @@ namespace SIDH_Api.Services
         private readonly ISuppressionService _suppressions;
         private readonly INumberFlagService _flags;
         private readonly CampaignRulesSettings _rules;
+        private readonly ISmsCampaignSender _smsSender;
         private readonly ILogger<CampaignExecutionService> _logger;
 
         public CampaignExecutionService(
@@ -57,6 +58,7 @@ namespace SIDH_Api.Services
             ISuppressionService suppressions,
             INumberFlagService flags,
             IOptions<CampaignRulesSettings> rules,
+            ISmsCampaignSender smsSender,
             ILogger<CampaignExecutionService> logger)
         {
             _db = db;
@@ -75,6 +77,7 @@ namespace SIDH_Api.Services
             _suppressions = suppressions;
             _flags = flags;
             _rules = rules.Value;
+            _smsSender = smsSender;
             _logger = logger;
         }
 
@@ -116,7 +119,7 @@ namespace SIDH_Api.Services
             if (Is(channel, CampaignChannel.WhatsApp) && string.IsNullOrWhiteSpace(request.TemplateName))
             {
                 // No template chosen: fall back to the gateway's default when it offers
-                // exactly one (Ozonetel reports only its configured template, so the
+                // exactly one (Tata Tele reports only its configured template, so the
                 // operator never has to pick). Meta / MSG91 list many, so an explicit
                 // choice stays required there.
                 ServiceResult<IReadOnlyList<WhatsAppTemplateResponse>> templates =
@@ -150,7 +153,7 @@ namespace SIDH_Api.Services
 
             // WhatsApp goes through the shared audience rules (follow-up series,
             // already-sent hold-back, earlier non-responders) — the same ones the
-            // Ozonetel push applies. SMS and IVRS keep the plain selection below
+            // dialer push applies. SMS and IVRS keep the plain selection below
             // until they are moved onto the audience service too.
             if (Is(channel, CampaignChannel.WhatsApp))
             {
@@ -238,8 +241,13 @@ namespace SIDH_Api.Services
 
             await _audit.LogAsync(userId, "ExecuteCampaign", nameof(Campaign), campaignId.ToString(), cancellationToken);
 
-            return ServiceResult<CampaignExecutionResult>.Ok(result,
-                $"Executed {channel} campaign: {result.Sent} sent, {result.Failed} failed of {result.TotalCandidates}.");
+            string summary = $"Executed {channel} campaign: {result.Sent} sent, {result.Failed} failed of {result.TotalCandidates}.";
+            if (!string.IsNullOrEmpty(result.StoppedReason))
+            {
+                summary += $" Sending stopped early: {result.StoppedReason}";
+            }
+
+            return ServiceResult<CampaignExecutionResult>.Ok(result, summary);
         }
 
         /// <summary>
@@ -276,6 +284,15 @@ namespace SIDH_Api.Services
                     campaign.CampaignId, MaxCandidates, audience.Targets.Count);
             }
 
+            // Which language each candidate gets: their state's language where the template is approved in it, else
+            // English. Checked with the provider once per language before anything is sent.
+            WhatsAppLanguagePlan plan = await PlanWhatsAppLanguagesAsync(request, targets, cancellationToken);
+            if (plan.Error is not null)
+            {
+                _logger.LogWarning("Campaign {CampaignId}: WhatsApp run not started: {Reason}", campaign.CampaignId, plan.Error);
+                return ServiceResult<CampaignExecutionResult>.Fail(plan.Error, plan.ErrorStatus);
+            }
+
             var result = new CampaignExecutionResult
             {
                 CampaignId = campaign.CampaignId,
@@ -288,7 +305,7 @@ namespace SIDH_Api.Services
                 ExcludedWrongNumber = audience.ExcludedWrongNumber,
             };
 
-            await ExecuteWhatsAppAsync(campaign, targets, request, userId, result, cancellationToken);
+            int noLanguage = await ExecuteWhatsAppAsync(campaign, targets, request, plan, userId, result, cancellationToken);
 
             // Mark the campaign as running once dispatch has occurred.
             campaign.Status = CampaignStatus.Running;
@@ -296,8 +313,89 @@ namespace SIDH_Api.Services
 
             await _audit.LogAsync(userId, "ExecuteCampaign", nameof(Campaign), campaign.CampaignId.ToString(), cancellationToken);
 
-            return ServiceResult<CampaignExecutionResult>.Ok(result,
-                $"Executed {campaign.Channel} campaign: {result.Sent} sent, {result.Failed} failed of {result.TotalCandidates}.");
+            string summary = $"Executed {campaign.Channel} campaign: {result.Sent} sent, {result.Failed} failed of {result.TotalCandidates}.";
+            if (noLanguage > 0)
+            {
+                summary += $" {noLanguage} not sent because the template is not approved in their language or in English.";
+            }
+
+            if (!string.IsNullOrEmpty(result.StoppedReason))
+            {
+                summary += $" Sending stopped early: {result.StoppedReason}";
+            }
+
+            return ServiceResult<CampaignExecutionResult>.Ok(result, summary);
+        }
+
+        /// <summary>
+        /// The language each candidate is sent in. <see cref="Approved"/> null means the provider cannot check
+        /// templates, and everyone gets <see cref="FixedLanguage"/> as before.
+        /// </summary>
+        private sealed class WhatsAppLanguagePlan
+        {
+            public IReadOnlyDictionary<string, string?> StateLanguages { get; init; } =
+                new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+            public IReadOnlySet<string>? Approved { get; init; }
+
+            public string FixedLanguage { get; init; } = "en";
+
+            public string? Error { get; init; }
+
+            public int ErrorStatus { get; init; } = StatusCodes.Status409Conflict;
+
+            /// <summary>The language to send in, or null when the template is approved in neither theirs nor English.</summary>
+            public string? For(SidhCandidate candidate)
+            {
+                if (Approved is null)
+                {
+                    return FixedLanguage;
+                }
+
+                string wanted = CandidateLanguage.Resolve(candidate, StateLanguages);
+                return Approved.Contains(wanted) ? wanted
+                    : Approved.Contains("en") ? "en"
+                    : null;
+            }
+        }
+
+        private async Task<WhatsAppLanguagePlan> PlanWhatsAppLanguagesAsync(
+            ExecuteCampaignRequest request, IReadOnlyList<SidhCandidate> targets, CancellationToken cancellationToken)
+        {
+            string fixedLanguage = string.IsNullOrWhiteSpace(request.LanguageCode) ? "en" : request.LanguageCode.Trim();
+            IReadOnlyDictionary<string, string?> stateLanguages = await _states.GetStateLanguageMapAsync(cancellationToken);
+
+            var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "en" };
+            foreach (SidhCandidate candidate in targets)
+            {
+                wanted.Add(CandidateLanguage.Resolve(candidate, stateLanguages));
+            }
+
+            WhatsAppTemplateLanguages check = await _whatsApp.CheckTemplateLanguagesAsync(
+                request.TemplateName!, wanted, request.ProviderId, cancellationToken);
+
+            if (!check.Checked)
+            {
+                return new WhatsAppLanguagePlan { FixedLanguage = fixedLanguage };
+            }
+
+            if (check.HaltReason is not null)
+            {
+                return new WhatsAppLanguagePlan { Error = check.HaltReason, ErrorStatus = StatusCodes.Status503ServiceUnavailable };
+            }
+
+            if (check.Approved.Count == 0)
+            {
+                string detail = string.Join(", ", check.NotApproved.OrderBy(kv => kv.Key)
+                    .Select(kv => string.IsNullOrWhiteSpace(kv.Value) ? kv.Key : $"{kv.Key}: {kv.Value}"));
+                return new WhatsAppLanguagePlan
+                {
+                    Error = $"The WhatsApp template '{request.TemplateName}' is not approved in English or in the candidates' "
+                            + $"languages ({detail}), so nothing was sent.",
+                };
+            }
+
+            return new WhatsAppLanguagePlan { StateLanguages = stateLanguages, Approved = check.Approved, FixedLanguage = fixedLanguage };
         }
 
         public async Task<ServiceResult<IReadOnlyList<GeneratedFormLink>>> GenerateFormLinksAsync(
@@ -343,27 +441,10 @@ namespace SIDH_Api.Services
                     "Could not reach SIDH to resolve candidates.", StatusCodes.Status502BadGateway);
             }
 
-            // Restrict to the campaign's target states, so a campaign scoped to (say)
-            // Haryana never mints links for candidates it cannot target. Matching is
-            // id-based — SIDH's state name is translated to its StateId here, since
-            // the id is the unique key. No states configured = no restriction.
-            HashSet<int> targetStateIds = (await _db.CampaignStates.AsNoTracking()
-                    .Where(cs => cs.CampaignId == campaignId)
-                    .Select(cs => cs.StateId)
-                    .ToListAsync(cancellationToken))
-                .ToHashSet();
-
-            IReadOnlyDictionary<string, int> stateIdByName = await _states.GetStateIdMapAsync(cancellationToken);
-
-            // Prefer the id SIDH now reports directly; fall back to resolving the
-            // state name for older payloads without one.
-            IEnumerable<SidhCandidate> query = allCandidates
-                .Where(c => targetStateIds.Count == 0
-                            || (c.StateId is int direct && targetStateIds.Contains(direct))
-                            || (c.StateId is null
-                                && c.State is not null
-                                && stateIdByName.TryGetValue(c.State.Trim(), out int sid)
-                                && targetStateIds.Contains(sid)));
+            // Restrict to the campaign's target states and languages, so a campaign scoped to (say) Haryana never mints
+            // links for candidates it cannot target. None configured = no restriction.
+            CampaignTargeting targeting = await CampaignTargeting.LoadAsync(_db, _states, campaignId, cancellationToken);
+            IEnumerable<SidhCandidate> query = allCandidates.Where(targeting.Matches);
 
             if (request.ReferenceIds is { Count: > 0 })
             {
@@ -458,26 +539,16 @@ namespace SIDH_Api.Services
             Campaign campaign, IReadOnlyList<string> referenceIds, ExecuteCampaignRequest request,
             int userId, CampaignExecutionResult result, CancellationToken cancellationToken)
         {
-            int templateId = campaign.SmsTemplateId!.Value;
-
-            IReadOnlyDictionary<string, string> languageMap =
-                await _smsTemplates.GetActiveLanguageMapAsync(templateId, cancellationToken);
-            if (languageMap.Count == 0)
+            SmsSendPlan? plan = await _smsSender.PlanAsync(campaign, cancellationToken);
+            if (plan is null)
             {
                 result.Failed = result.TotalCandidates;
                 result.Sent = 0;
                 return;
             }
 
-            IReadOnlyDictionary<string, string?> stateLanguageMap =
-                await _states.GetStateLanguageMapAsync(cancellationToken);
-
-            // The campaign's target states (by name); empty = no state restriction.
-            HashSet<string> targetStates = (await _db.CampaignStates.AsNoTracking()
-                    .Where(cs => cs.CampaignId == campaign.CampaignId)
-                    .Select(cs => cs.State.StateName)
-                    .ToListAsync(cancellationToken))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // The campaign's target states and languages; none = no restriction.
+            CampaignTargeting targeting = await CampaignTargeting.LoadAsync(_db, _states, campaign.CampaignId, cancellationToken);
 
             IReadOnlyList<SidhCandidate> allCandidates;
             try
@@ -494,100 +565,59 @@ namespace SIDH_Api.Services
             var refWhitelist = referenceIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
             List<SidhCandidate> targets = allCandidates
                 .Where(c => refWhitelist.Contains(c.ReferenceId))
-                .Where(c => targetStates.Count == 0 || (c.State is not null && targetStates.Contains(c.State)))
+                .Where(targeting.Matches)
                 .ToList();
 
             result.TotalCandidates = targets.Count;
-            string baseUrl = (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/');
 
             foreach (SidhCandidate candidate in targets)
             {
-                // Resolve the candidate's language and the actual template variant used
-                // (falling back to English), so the recipient records the language the
-                // message was really sent in — the candidate form is shown in the same one.
-                string language = ResolveLanguage(candidate.State, stateLanguageMap);
-                string? content;
-                string actualLanguage;
-                if (languageMap.TryGetValue(language, out content))
+                SmsSendOutcome outcome = await _smsSender.SendAsync(plan, candidate, request.ProviderId, userId, cancellationToken);
+
+                // The gateway refused for a reason every following message would hit too (key, credit, template): stop
+                // here rather than fail the rest one by one. A later run of the campaign continues with those not sent.
+                if (outcome.Kind == SmsSendOutcomeKind.Halted)
                 {
-                    actualLanguage = language;
-                }
-                else if (languageMap.TryGetValue("en", out content))
-                {
-                    actualLanguage = "en";
-                }
-                else
-                {
-                    // No language template available for this candidate — still record
-                    // the recipient (with the resolved language) but count it as failed.
-                    await _recipients.EnsureRecipientAsync(
-                        campaign.CampaignId, candidate.ReferenceId, userId, language, cancellationToken);
                     result.Failed++;
-                    continue;
+                    result.StoppedReason = outcome.Reason;
+                    _logger.LogError("Campaign {CampaignId}: SMS sending stopped after {Done} of {Total}: {Reason}",
+                        campaign.CampaignId, result.Sent + result.Failed, targets.Count, outcome.Reason);
+                    return;
                 }
 
-                // Create/reuse the recipient (secure token) BEFORE rendering {{FormLink}}.
-                RecipientHandle handle = await _recipients.EnsureRecipientAsync(
-                    campaign.CampaignId, candidate.ReferenceId, userId, actualLanguage, cancellationToken);
-
-                var variables = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
-                {
-                    [TemplateVariables.CandidateName] = candidate.FullName,
-                    [TemplateVariables.State] = candidate.State,
-                    [TemplateVariables.ReferenceId] = candidate.ReferenceId,
-                    [TemplateVariables.Gender] = candidate.Gender,
-                    [TemplateVariables.FormLink] = string.IsNullOrEmpty(baseUrl) ? string.Empty : $"{baseUrl}/form/{handle.Token}",
-                };
-
-                string message = _renderer.Render(content!, variables);
-
-                ServiceResult<SmsLogResponse> send = await _sms.SendAsync(
-                    new SendSmsRequest
-                    {
-                        CampaignId = campaign.CampaignId,
-                        ReferenceId = candidate.ReferenceId,
-                        Message = message,
-                        ProviderId = request.ProviderId,
-                    },
-                    userId, cancellationToken);
-
-                Tally(result, send.Success && send.Data is not null && !SmsStatus.IsFailed(send.Data.DeliveryStatus));
+                Tally(result, outcome.Kind == SmsSendOutcomeKind.Sent);
             }
         }
 
         /// <summary>Candidate language from the State table, defaulting to English.</summary>
-        private static string ResolveLanguage(string? state, IReadOnlyDictionary<string, string?> stateLanguageMap)
-        {
-            if (!string.IsNullOrWhiteSpace(state)
-                && stateLanguageMap.TryGetValue(state, out string? language)
-                && !string.IsNullOrWhiteSpace(language))
-            {
-                return language;
-            }
-
-            return "en";
-        }
-
         /// <summary>
-        /// Personalized WhatsApp execution mirroring the SMS path: filter candidates to the
-        /// campaign's target states, create a per-recipient secure token, and render each
-        /// WhatsApp template parameter with the approved {{variables}} — so a parameter of
-        /// "{{FormLink}}" carries the candidate's unique form link over WhatsApp too.
+        /// Personalized WhatsApp execution mirroring the SMS path: each candidate in their state's language where the
+        /// template is approved in it (else English, see <see cref="WhatsAppLanguagePlan"/>), a per-recipient secure
+        /// token, and each template parameter rendered with the approved {{variables}}. Stops early when the gateway
+        /// says every following message would fail too. Returns how many were not sent for want of an approved language.
         /// </summary>
-        private async Task ExecuteWhatsAppAsync(
+        private async Task<int> ExecuteWhatsAppAsync(
             Campaign campaign, IReadOnlyList<SidhCandidate> targets, ExecuteCampaignRequest request,
-            int userId, CampaignExecutionResult result, CancellationToken cancellationToken)
+            WhatsAppLanguagePlan plan, int userId, CampaignExecutionResult result, CancellationToken cancellationToken)
         {
             // Targets arrive already resolved by the audience service (states,
             // follow-up rule, hold-backs and opt-ins applied), so nothing is
             // re-fetched or re-filtered here.
             string baseUrl = (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/');
             IReadOnlyList<string> baseParameters = request.Parameters ?? new List<string>();
-
-            string templateLanguage = string.IsNullOrWhiteSpace(request.LanguageCode) ? "en" : request.LanguageCode.Trim();
+            int noLanguage = 0;
 
             foreach (SidhCandidate candidate in targets)
             {
+                string? templateLanguage = plan.For(candidate);
+                if (templateLanguage is null)
+                {
+                    // No recipient row is made, so the next run picks them up once the template is approved.
+                    noLanguage++;
+                    result.Failed++;
+                    continue;
+                }
+
                 // Create/reuse the recipient (secure token) BEFORE rendering {{FormLink}},
                 // recording the template language so the form can match it.
                 RecipientHandle handle = await _recipients.EnsureRecipientAsync(
@@ -614,14 +644,27 @@ namespace SIDH_Api.Services
                         CampaignId = campaign.CampaignId,
                         ReferenceId = candidate.ReferenceId,
                         TemplateName = request.TemplateName!,
-                        LanguageCode = request.LanguageCode,
+                        LanguageCode = templateLanguage,
                         Parameters = personalized,
                         ProviderId = request.ProviderId,
                     },
                     userId, cancellationToken);
 
+                // Token, account, template or rate-limit trouble: the rest would fail the same way. A later run of the
+                // campaign continues with those not sent.
+                if (send.StatusCode == WhatsAppService.ProviderHaltedStatus)
+                {
+                    result.Failed++;
+                    result.StoppedReason = send.Message;
+                    _logger.LogError("Campaign {CampaignId}: WhatsApp sending stopped after {Done} of {Total}: {Reason}",
+                        campaign.CampaignId, result.Sent + result.Failed, targets.Count, send.Message);
+                    return noLanguage;
+                }
+
                 Tally(result, send.Success && send.Data is not null && !WhatsAppStatus.IsFailed(send.Data.DeliveryStatus));
             }
+
+            return noLanguage;
         }
 
         private async Task<ServiceResult<CampaignExecutionResult>?> ExecuteIvrsAsync(

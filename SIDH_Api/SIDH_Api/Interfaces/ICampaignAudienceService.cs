@@ -96,7 +96,7 @@ namespace SIDH_Api.Interfaces
 
     /// <summary>
     /// Resolves who a campaign contacts. One set of rules shared by every channel
-    /// (Ozonetel push, WhatsApp, and later SMS): the campaign's target states, its
+    /// (dialer push, WhatsApp and SMS): the campaign's target states, its
     /// follow-up rule when it has one, candidates who already answered, candidates
     /// this campaign already reached, and non-responders from other campaigns.
     /// </summary>
@@ -131,5 +131,12 @@ namespace SIDH_Api.Interfaces
         /// </summary>
         Task<ServiceResult<CampaignCandidatePage>> GetCandidatePageAsync(
             int campaignId, string? search, int page, int pageSize, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// One page of the review's "didn't respond to an earlier campaign" group, searchable by reference ID or name,
+        /// instead of the first names of the summary preview.
+        /// </summary>
+        Task<ServiceResult<HeldBackPage>> GetPendingPageAsync(
+            int campaignId, HeldBackPageRequest request, CancellationToken cancellationToken = default);
     }
 }

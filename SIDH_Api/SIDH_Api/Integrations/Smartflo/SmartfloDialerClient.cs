@@ -149,7 +149,7 @@ namespace SIDH_Api.Integrations.Smartflo
                 // Smartflo has taken the rows once it answers success. It may return a batch id, kept for reference, but it
                 // never reports back on it (no callback, and no documented status endpoint), so the upload is complete now:
                 // waiting for a report would leave it "Queued" for ever.
-                return DialerUploadResult.Accepted(batchId, batch.Leads.Count, completesLater: false, note);
+                return DialerUploadResult.Accepted(batchId, batch.Leads.Count, note);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

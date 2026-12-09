@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Common;
 using SIDH_Api.DTOs.WhatsApp;
@@ -22,6 +23,12 @@ namespace SIDH_Api.Services
         private const int DefaultRetryBatch = 50;
         private const int MaxRetryBatch = 200;
 
+        /// <summary>
+        /// Status of a send the gateway refused for a reason every following message would hit too (token, account,
+        /// template, rate limit). Campaign runs stop when they see it; see WhatsAppProviderResult.StopSending.
+        /// </summary>
+        public const int ProviderHaltedStatus = StatusCodes.Status503ServiceUnavailable;
+
         private readonly SidhContext _db;
         private readonly IWhatsAppProviderResolver _providerResolver;
         private readonly ICampaignRecipientService _recipients;
@@ -30,6 +37,7 @@ namespace SIDH_Api.Services
         private readonly IAuditService _audit;
         private readonly ISuppressionService _suppressions;
         private readonly INumberFlagService _flags;
+        private readonly AppSettings _app;
         private readonly ILogger<WhatsAppService> _logger;
 
         public WhatsAppService(
@@ -41,6 +49,7 @@ namespace SIDH_Api.Services
             IAuditService audit,
             ISuppressionService suppressions,
             INumberFlagService flags,
+            IOptions<AppSettings> app,
             ILogger<WhatsAppService> logger)
         {
             _db = db;
@@ -51,6 +60,7 @@ namespace SIDH_Api.Services
             _audit = audit;
             _suppressions = suppressions;
             _flags = flags;
+            _app = app.Value;
             _logger = logger;
         }
 
@@ -107,9 +117,9 @@ namespace SIDH_Api.Services
                 string.IsNullOrWhiteSpace(request.LanguageCode) ? null : request.LanguageCode.Trim(), cancellationToken);
 
             // --- Resolve the candidate's number from SIDH in real time (never stored).
-            (bool resolvedOk, string? mobileNumber, bool sidhDown) =
-                await TryResolveMobileAsync(recipient.ReferenceId, cancellationToken);
-            if (!resolvedOk)
+            (SidhCandidate? candidate, bool sidhDown) =
+                await TryResolveCandidateAsync(recipient.ReferenceId, cancellationToken);
+            if (candidate is null)
             {
                 await _recipients.UpdateDeliveryAsync(
                     campaign.CampaignId, recipient.ReferenceId, WhatsAppStatus.Failed, null, null, cancellationToken);
@@ -125,6 +135,8 @@ namespace SIDH_Api.Services
             string? formLinkCode = await EnsureFormLinkCodeAsync(
                 campaign.CampaignId, recipient.ReferenceId, campaign.Channel, cancellationToken);
 
+            // The log row is saved first so its id can travel with the message as our tracking value: providers that
+            // echo it on their status callbacks (Tata Tele) are matched to this row by it.
             var log = new WhatsAppLog
             {
                 CampaignId = campaign.CampaignId,
@@ -133,26 +145,33 @@ namespace SIDH_Api.Services
                 TemplateName = request.TemplateName,
                 DeliveryStatus = WhatsAppStatus.Pending,
             };
+            _db.WhatsAppLogs.Add(log);
+            await _db.SaveChangesAsync(cancellationToken);
 
+            bool halted = false;
+            DateTime attempt = WhatsAppCallbackData.AttemptTime();
             try
             {
                 WhatsAppProviderResult result = await resolved.Provider.SendAsync(
                     new WhatsAppProviderMessage
                     {
-                        MobileNumber = mobileNumber!,
+                        MobileNumber = candidate.MobileNumber!,
                         TemplateName = request.TemplateName,
                         LanguageCode = string.IsNullOrWhiteSpace(request.LanguageCode) ? "en" : request.LanguageCode.Trim(),
                         Parameters = request.Parameters ?? new List<string>(),
                         ReferenceId = recipient.ReferenceId,
                         Token = recipient.Token,
                         FormLinkCode = formLinkCode,
+                        CallbackData = WhatsAppCallbackData.Format(log.WhatsAppLogId, attempt),
+                        Variables = TemplateVariables.ForCandidate(candidate, PublicBaseUrl(), recipient.Token),
                     },
                     resolved.Configuration,
                     cancellationToken);
 
+                halted = !result.Success && result.StopSending;
                 log.MessageId = result.ProviderMessageId;
                 log.DeliveryStatus = result.Success ? result.Status : WhatsAppStatus.Failed;
-                log.SentDate = result.Success ? DateTime.UtcNow : null;
+                log.SentDate = result.Success ? attempt : null;
                 log.ErrorMessage = result.Success ? null : result.ErrorMessage;
             }
             catch (Exception ex)
@@ -164,7 +183,6 @@ namespace SIDH_Api.Services
                 log.ErrorMessage = "WhatsApp provider error. The message was recorded and can be retried.";
             }
 
-            _db.WhatsAppLogs.Add(log);
             await _db.SaveChangesAsync(cancellationToken);
 
             await _audit.LogAsync(userId, "SendWhatsApp", nameof(WhatsAppLog), log.WhatsAppLogId.ToString(), cancellationToken);
@@ -172,6 +190,12 @@ namespace SIDH_Api.Services
             // --- Update delivery status on the recipient after the send.
             await _recipients.UpdateDeliveryAsync(
                 campaign.CampaignId, recipient.ReferenceId, log.DeliveryStatus, log.SentDate, null, cancellationToken);
+
+            if (halted)
+            {
+                return ServiceResult<WhatsAppMessageResponse>.Fail(
+                    log.ErrorMessage ?? "The WhatsApp gateway refused to send.", ProviderHaltedStatus);
+            }
 
             WhatsAppMessageResponse dto = Map(log, campaign.CampaignName);
             return WhatsAppStatus.IsFailed(log.DeliveryStatus)
@@ -308,14 +332,21 @@ namespace SIDH_Api.Services
 
             try
             {
-                bool ok = await ResendAsync(log, resolved, cancellationToken);
+                (bool ok, bool halted) = await ResendAsync(log, resolved, cancellationToken);
                 await _db.SaveChangesAsync(cancellationToken);
                 await _audit.LogAsync(userId, ok ? "RetryWhatsApp" : "RetryWhatsAppFailed",
                     nameof(WhatsAppLog), whatsAppLogId.ToString(), cancellationToken);
 
+                if (halted)
+                {
+                    return ServiceResult<WhatsAppMessageResponse>.Fail(
+                        log.ErrorMessage ?? "The WhatsApp gateway refused to send.", ProviderHaltedStatus);
+                }
+
                 return ok
                     ? ServiceResult<WhatsAppMessageResponse>.Ok(Map(log, log.Campaign?.CampaignName), "WhatsApp retry submitted.")
-                    : ServiceResult<WhatsAppMessageResponse>.Fail("WhatsApp provider rejected the retry.", StatusCodes.Status502BadGateway);
+                    : ServiceResult<WhatsAppMessageResponse>.Fail(
+                        log.ErrorMessage ?? "WhatsApp provider rejected the retry.", StatusCodes.Status502BadGateway);
             }
             catch (Exception ex)
             {
@@ -354,13 +385,24 @@ namespace SIDH_Api.Services
             ResolvedWhatsAppProvider resolved = await _providerResolver.ResolveAsync(cancellationToken: cancellationToken);
 
             int succeeded = 0;
+            int attempted = 0;
+            string? stoppedReason = null;
             foreach (WhatsAppLog log in failed)
             {
+                attempted++;
                 try
                 {
-                    if (await ResendAsync(log, resolved, cancellationToken))
+                    (bool ok, bool halted) = await ResendAsync(log, resolved, cancellationToken);
+                    if (ok)
                     {
                         succeeded++;
+                    }
+
+                    // Token, account or template trouble: the rest would fail the same way, so stop here.
+                    if (halted)
+                    {
+                        stoppedReason = log.ErrorMessage;
+                        break;
                     }
                 }
                 catch (Exception ex)
@@ -375,12 +417,18 @@ namespace SIDH_Api.Services
             await _audit.LogAsync(userId, "RetryFailedWhatsApp", nameof(WhatsAppLog),
                 request.CampaignId?.ToString(), cancellationToken);
 
+            string summary = $"Retried {attempted} failed message(s).";
+            if (stoppedReason is not null)
+            {
+                summary += $" Stopped early: {stoppedReason}";
+            }
+
             return ServiceResult<RetryFailedWhatsAppResponse>.Ok(new RetryFailedWhatsAppResponse
             {
-                Attempted = failed.Count,
+                Attempted = attempted,
                 Succeeded = succeeded,
-                Failed = failed.Count - succeeded,
-            }, $"Retried {failed.Count} failed message(s).");
+                Failed = attempted - succeeded,
+            }, summary);
         }
 
         public async Task<ServiceResult<IReadOnlyList<WhatsAppTemplateResponse>>> GetTemplatesAsync(
@@ -733,12 +781,22 @@ namespace SIDH_Api.Services
             int applied = 0;
             foreach (DeliveryReportUpdate update in updates)
             {
-                WhatsAppLog? log = await _db.WhatsAppLogs
-                    .FirstOrDefaultAsync(w => w.MessageId == update.ProviderMessageId, cancellationToken);
+                WhatsAppLog? log = update.LogId is long logId
+                    ? await _db.WhatsAppLogs.FirstOrDefaultAsync(w => w.WhatsAppLogId == logId, cancellationToken)
+                    : await _db.WhatsAppLogs.FirstOrDefaultAsync(w => w.MessageId == update.ProviderMessageId, cancellationToken);
 
                 if (log is null)
                 {
                     _logger.LogWarning("WhatsApp delivery report for unknown message id {MessageId}.", update.ProviderMessageId);
+                    continue;
+                }
+
+                // A late callback from an earlier attempt of a message that has since been sent again.
+                if (update.AttemptStamp is long stamp
+                    && log.SentDate is DateTime sent
+                    && WhatsAppCallbackData.ToUnixSeconds(sent) != stamp)
+                {
+                    _logger.LogInformation("WhatsApp report for an earlier attempt of log {LogId} ignored.", log.WhatsAppLogId);
                     continue;
                 }
 
@@ -776,43 +834,173 @@ namespace SIDH_Api.Services
             return applied;
         }
 
+        public async Task<WhatsAppTemplateLanguages> CheckTemplateLanguagesAsync(
+            string templateName, IReadOnlyCollection<string> languages, int? providerId,
+            CancellationToken cancellationToken = default)
+        {
+            ResolvedWhatsAppProvider resolved = await _providerResolver.ResolveAsync(providerId, cancellationToken);
+
+            var approved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var notApproved = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (string language in languages.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim())
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                WhatsAppTemplateCheck check;
+                try
+                {
+                    check = await resolved.Provider.CheckTemplateAsync(templateName, language, resolved.Configuration, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "WhatsApp template check failed for {Template} ({Language}).", templateName, language);
+                    return new WhatsAppTemplateLanguages
+                    {
+                        Checked = true,
+                        HaltReason = "Could not check the WhatsApp template with the provider. Try again later.",
+                    };
+                }
+
+                switch (check.Outcome)
+                {
+                    case WhatsAppTemplateCheckOutcome.NotChecked:
+                        return new WhatsAppTemplateLanguages { Checked = false };
+                    case WhatsAppTemplateCheckOutcome.Halt:
+                        return new WhatsAppTemplateLanguages { Checked = true, HaltReason = check.Detail ?? "The WhatsApp provider refused." };
+                    case WhatsAppTemplateCheckOutcome.Approved:
+                        approved.Add(language);
+                        break;
+                    default:
+                        notApproved[language] = check.Detail;
+                        break;
+                }
+            }
+
+            return new WhatsAppTemplateLanguages { Checked = true, Approved = approved, NotApproved = notApproved };
+        }
+
+        public async Task<int> ApplyOptOutRepliesAsync(
+            IReadOnlyList<WhatsAppInboundReply> optOutReplies, CancellationToken cancellationToken = default)
+        {
+            int recorded = 0;
+            List<SidhCandidate>? candidates = null;
+
+            foreach (WhatsAppInboundReply reply in optOutReplies)
+            {
+                var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                // A button tap or a quoted reply names the message it answers: that message's candidate.
+                if (!string.IsNullOrWhiteSpace(reply.ContextMessageId))
+                {
+                    string? reference = await _db.WhatsAppLogs.AsNoTracking()
+                        .Where(w => w.MessageId == reply.ContextMessageId)
+                        .Select(w => w.ReferenceId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (reference is not null)
+                    {
+                        references.Add(reference);
+                    }
+                }
+
+                // Otherwise the sender's number: every candidate with that number whom this app has sent WhatsApp to
+                // (a shared family phone reaches them all, so they all stop). Numbers are never stored, so SIDH is asked.
+                if (references.Count == 0 && LastTenDigits(reply.FromNumber) is { } number)
+                {
+                    try
+                    {
+                        candidates ??= (await _sidh.GetCandidatesAsync(cancellationToken)).ToList();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "SIDH lookup failed while applying a WhatsApp opt-out reply.");
+                        continue;
+                    }
+
+                    List<string> sameNumber = candidates
+                        .Where(c => LastTenDigits(c.MobileNumber) == number)
+                        .Select(c => c.ReferenceId)
+                        .ToList();
+                    if (sameNumber.Count > 0)
+                    {
+                        List<string> contacted = await _db.WhatsAppLogs.AsNoTracking()
+                            .Where(w => sameNumber.Contains(w.ReferenceId))
+                            .Select(w => w.ReferenceId)
+                            .Distinct()
+                            .ToListAsync(cancellationToken);
+                        references.UnionWith(contacted);
+                    }
+                }
+
+                if (references.Count == 0)
+                {
+                    // The number is not logged.
+                    _logger.LogWarning("A WhatsApp opt-out reply could not be matched to a candidate this app has messaged.");
+                    continue;
+                }
+
+                foreach (string reference in references)
+                {
+                    ServiceResult<DTOs.Suppressions.SuppressionResponse> added =
+                        await _suppressions.AddFromWhatsAppReplyAsync(reference, cancellationToken);
+                    if (added.Success)
+                    {
+                        recorded++;
+                    }
+                }
+            }
+
+            return recorded;
+        }
+
+        private static string? LastTenDigits(string? number)
+        {
+            string digits = new string((number ?? string.Empty).Where(char.IsDigit).ToArray());
+            return digits.Length >= 10 ? digits[^10..] : null;
+        }
+
         // --------------------------------------------------------------- Helpers
 
         /// <summary>
         /// Resolves the candidate's mobile number from SIDH by ReferenceId. Returns
         /// sidhDown=true when SIDH is unreachable (vs. simply not found).
         /// </summary>
-        private async Task<(bool ok, string? mobile, bool sidhDown)> TryResolveMobileAsync(
+        /// <summary>
+        /// The candidate from SIDH by ReferenceId, when they have a number. sidhDown=true when SIDH is unreachable
+        /// (rather than the candidate simply not being found).
+        /// </summary>
+        private async Task<(SidhCandidate? candidate, bool sidhDown)> TryResolveCandidateAsync(
             string referenceId, CancellationToken cancellationToken)
         {
             try
             {
                 SidhCandidate? candidate = await _sidh.GetCandidateByReferenceIdAsync(referenceId, cancellationToken);
-                if (candidate is null || string.IsNullOrWhiteSpace(candidate.MobileNumber))
-                {
-                    return (false, null, false);
-                }
-
-                return (true, candidate.MobileNumber, false);
+                return candidate is null || string.IsNullOrWhiteSpace(candidate.MobileNumber)
+                    ? (null, false)
+                    : (candidate, false);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "SIDH lookup failed for reference {ReferenceId}.", referenceId);
-                return (false, null, true);
+                return (null, true);
             }
         }
 
-        /// <summary>Re-sends a log's template via the provider and mutates it in place. Returns success.</summary>
-        private async Task<bool> ResendAsync(
+        private string PublicBaseUrl() => (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/');
+
+        /// <summary>
+        /// Re-sends a log's template via the provider and updates the log in place: same template, the language the
+        /// recipient was first sent in, the candidate's current details and the same form link. Halted is true when the
+        /// provider said every following message would fail too.
+        /// </summary>
+        private async Task<(bool Ok, bool Halted)> ResendAsync(
             WhatsAppLog log, ResolvedWhatsAppProvider resolved, CancellationToken cancellationToken)
         {
             // Re-resolve the number from SIDH by ReferenceId (never stored locally).
-            (bool resolvedOk, string? mobileNumber, _) = await TryResolveMobileAsync(log.ReferenceId, cancellationToken);
-            if (!resolvedOk)
+            (SidhCandidate? candidate, _) = await TryResolveCandidateAsync(log.ReferenceId, cancellationToken);
+            if (candidate is null)
             {
                 log.DeliveryStatus = WhatsAppStatus.Failed;
                 log.ErrorMessage = "Candidate could not be resolved from SIDH.";
-                return false;
+                return (false, false);
             }
 
             // Reuse the link already handed to this candidate (or mint one if none exists).
@@ -823,30 +1011,40 @@ namespace SIDH_Api.Services
             string? formLinkCode = await EnsureFormLinkCodeAsync(
                 log.CampaignId, log.ReferenceId, channel, cancellationToken);
 
+            // The language the recipient was sent in the first time (recorded on the recipient), English if none.
+            string? language = await _db.CampaignRecipients.AsNoTracking()
+                .Where(r => r.CampaignId == log.CampaignId && r.ReferenceId == log.ReferenceId)
+                .Select(r => r.Language)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            DateTime attempt = WhatsAppCallbackData.AttemptTime();
             WhatsAppProviderResult result = await resolved.Provider.SendAsync(
                 new WhatsAppProviderMessage
                 {
-                    MobileNumber = mobileNumber!,
+                    MobileNumber = candidate.MobileNumber!,
                     TemplateName = log.TemplateName ?? string.Empty,
+                    LanguageCode = string.IsNullOrWhiteSpace(language) ? "en" : language.Trim(),
                     ReferenceId = log.ReferenceId,
                     Token = log.Token,
                     FormLinkCode = formLinkCode,
+                    CallbackData = WhatsAppCallbackData.Format(log.WhatsAppLogId, attempt),
+                    Variables = TemplateVariables.ForCandidate(candidate, PublicBaseUrl(), log.Token),
                 },
                 resolved.Configuration,
                 cancellationToken);
 
             log.MessageId = result.ProviderMessageId ?? log.MessageId;
             log.DeliveryStatus = result.Success ? result.Status : WhatsAppStatus.Failed;
-            log.SentDate = result.Success ? DateTime.UtcNow : log.SentDate;
+            log.SentDate = result.Success ? attempt : log.SentDate;
             log.DeliveredDate = null;
             log.ReadDate = null;
             log.ErrorMessage = result.Success ? null : result.ErrorMessage;
-            return result.Success;
+            return (result.Success, !result.Success && result.StopSending);
         }
 
         /// <summary>
         /// Returns the recipient's stored form-link code, minting and saving one when
-        /// the row has none. The same encoded value the push-to-Ozonetel flow hands
+        /// the row has none. The same encoded value the dialer push hands
         /// out: campaign + reference + channel sealed by IFormLinkProtector, so a
         /// submission from the link reconciles to this campaign. Stored because
         /// Protect() re-mints a different string each call, and the candidate must

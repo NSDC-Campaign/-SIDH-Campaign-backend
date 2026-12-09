@@ -26,9 +26,15 @@ namespace SIDH_Api.DTOs.Campaigns
         /// <summary>States this campaign targets; only candidates in these states receive messages.</summary>
         public List<int>? StateIds { get; set; }
 
-        /// <summary>Name of the pre-created outbound campaign in the Ozonetel portal that receives this campaign's data.</summary>
+        /// <summary>
+        /// Languages this campaign targets ("hi", "bn"): only candidates whose language (their preferred language, else
+        /// their state's) is one of these receive messages. Empty = any language.
+        /// </summary>
+        public List<string>? LanguageCodes { get; set; }
+
+        /// <summary>The dialer-side campaign (Smartflo dialer campaign ID) that receives this campaign's candidates.</summary>
         [StringLength(200)]
-        public string? OzonetelCampaignName { get; set; }
+        public string? DialerCampaignName { get; set; }
 
         /// <inheritdoc />
         public int? SourceCampaignId { get; set; }

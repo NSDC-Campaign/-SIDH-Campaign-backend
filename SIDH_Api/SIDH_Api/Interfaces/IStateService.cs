@@ -7,6 +7,9 @@ namespace SIDH_Api.Interfaces
     {
         Task<ServiceResult<IReadOnlyList<StateDto>>> GetStatesAsync(CancellationToken cancellationToken = default);
 
+        /// <summary>The languages a campaign can target (the Languages table), each with the states that speak it.</summary>
+        Task<ServiceResult<IReadOnlyList<LanguageDto>>> GetLanguagesAsync(CancellationToken cancellationToken = default);
+
         /// <summary>Map of StateName → LanguageCode (case-insensitive) for active states.</summary>
         Task<IReadOnlyDictionary<string, string?>> GetStateLanguageMapAsync(CancellationToken cancellationToken = default);
 

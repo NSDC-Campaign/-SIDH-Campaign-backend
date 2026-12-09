@@ -37,5 +37,22 @@ namespace SIDH_Api.Interfaces
         /// </summary>
         Task<int> ApplyDeliveryReportsAsync(
             IReadOnlyList<DeliveryReportUpdate> updates, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Asks the active provider which of <paramref name="languages"/> the template is approved in. One call per
+        /// language; used once before a campaign run.
+        /// </summary>
+        Task<WhatsAppTemplateLanguages> CheckTemplateLanguagesAsync(
+            string templateName, IReadOnlyCollection<string> languages, int? providerId,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Puts the candidates who replied with an opt-out word (STOP) on the WhatsApp do-not-contact list. A reply is
+        /// matched to the message it answers when it quotes one, otherwise by the sender's number among candidates this
+        /// app has sent WhatsApp to. Returns the number of people added.
+        /// </summary>
+        Task<int> ApplyOptOutRepliesAsync(
+            IReadOnlyList<Services.Providers.WhatsApp.WhatsAppInboundReply> optOutReplies,
+            CancellationToken cancellationToken = default);
     }
 }

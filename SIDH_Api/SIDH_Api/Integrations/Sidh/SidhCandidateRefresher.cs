@@ -22,18 +22,28 @@ namespace SIDH_Api.Integrations.Sidh
             _logger = logger;
         }
 
-        /// <summary>How long after a successful read the next one starts: 80% of the cache time, at least a minute.</summary>
+        /// <summary>
+        /// How long after a successful read the next one starts: 80% of the cache time, which is never below
+        /// <see cref="SidhSettings.MinimumCacheSeconds"/>, so reads are at least 4 minutes apart.
+        /// </summary>
         public static TimeSpan IntervalFor(int cacheSeconds) =>
-            TimeSpan.FromSeconds(Math.Max(60, (int)(cacheSeconds * 0.8)));
+            TimeSpan.FromSeconds((int)(Math.Max(cacheSeconds, SidhSettings.MinimumCacheSeconds) * 0.8));
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            if (!_settings.BackgroundRefresh || _settings.CacheSeconds <= 0 || string.IsNullOrWhiteSpace(_settings.BaseUrl))
+            if (!_settings.BackgroundRefresh || _settings.CacheSeconds <= 0
+                || (!_settings.UsesDatabase && string.IsNullOrWhiteSpace(_settings.BaseUrl)))
             {
                 return;
             }
 
-            TimeSpan interval = IntervalFor(_settings.CacheSeconds);
+            if (_settings.CacheSeconds < SidhSettings.MinimumCacheSeconds)
+            {
+                _logger.LogWarning("Sidh:CacheSeconds is {Configured}; using {Used} seconds, the minimum for the candidate list.",
+                    _settings.CacheSeconds, _settings.EffectiveCacheSeconds);
+            }
+
+            TimeSpan interval = IntervalFor(_settings.EffectiveCacheSeconds);
             TimeSpan wait = TimeSpan.FromSeconds(5);   // let the API finish starting first
 
             while (!stoppingToken.IsCancellationRequested)

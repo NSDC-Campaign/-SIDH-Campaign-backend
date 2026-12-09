@@ -19,6 +19,21 @@ namespace SIDH_Api.Services.Providers.Sms
         /// registered template sends through its own flow (dynamic templates).
         /// </summary>
         public string? TemplateId { get; init; }
+
+        /// <summary>
+        /// For gateways that send only pre-approved templates by name (Tata Tele): the provider's template name for the
+        /// language this message is in. Null when the campaign template has no name set for that language.
+        /// </summary>
+        public string? ProviderTemplateName { get; init; }
+
+        /// <summary>
+        /// The template's variable values in the order the variables appear in the template text, so the first value
+        /// fills {{1}} of the DLT template, the second {{2}}, and so on. Null when the message has no campaign template.
+        /// </summary>
+        public IReadOnlyList<string>? TemplateValues { get; init; }
+
+        /// <summary>Language of the template variant used (for error messages only).</summary>
+        public string? Language { get; init; }
     }
 
     /// <summary>The outcome of a provider send attempt.</summary>
@@ -32,6 +47,13 @@ namespace SIDH_Api.Services.Providers.Sms
 
         public string? ErrorMessage { get; init; }
 
+        /// <summary>
+        /// True when the failure is not about this one message but about the account, the key or the template (an expired
+        /// key, no credit, an inactive template): every following message would fail the same way, so a bulk send or a
+        /// campaign run stops instead of failing each remaining candidate one by one.
+        /// </summary>
+        public bool StopSending { get; init; }
+
         public static SmsProviderResult Accepted(string messageId) => new()
         {
             Success = true,
@@ -44,6 +66,15 @@ namespace SIDH_Api.Services.Providers.Sms
             Success = false,
             Status = SmsStatus.Failed,
             ErrorMessage = error,
+        };
+
+        /// <summary>A failure that every following message would hit too; see <see cref="StopSending"/>.</summary>
+        public static SmsProviderResult Halted(string error) => new()
+        {
+            Success = false,
+            Status = SmsStatus.Failed,
+            ErrorMessage = error,
+            StopSending = true,
         };
     }
 

@@ -1,3 +1,5 @@
+using SIDH_Api.Helpers;
+
 namespace SIDH_Api.DTOs.FormResponses
 {
     /// <summary>A single field=value filter over form responses.</summary>
@@ -39,7 +41,7 @@ namespace SIDH_Api.DTOs.FormResponses
         /// <summary>Free-text match across any submitted value.</summary>
         public string? Search { get; set; }
 
-        /// <summary>"Candidate" or "OzonetelAgent" to filter by submission source; null/empty = all.</summary>
+        /// <summary>"Candidate" or "Agent" to filter by submission source; null/empty = all.</summary>
         public string? SubmittedBy { get; set; }
 
         /// <summary>States.StateId to filter by the candidate's state; null = all states.</summary>
@@ -66,7 +68,7 @@ namespace SIDH_Api.DTOs.FormResponses
 
         public DateTime SubmittedDate { get; set; }
 
-        /// <summary>"Candidate" or "OzonetelAgent" (legacy rows report Candidate).</summary>
+        /// <summary>"Candidate" or "Agent" (legacy rows report Candidate).</summary>
         public string SubmittedBy { get; set; } = "Candidate";
 
         /// <summary>
@@ -77,6 +79,12 @@ namespace SIDH_Api.DTOs.FormResponses
 
         /// <summary>Agent identifier when the submission was agent-assisted.</summary>
         public string? AgentId { get; set; }
+
+        /// <summary>
+        /// The device the form was filled on: Android, iPhone / iPad, Keypad phone, Computer or Unknown. "Agent" when an
+        /// agent filled it in on a call (the device would be the agent's computer, which says nothing about the candidate).
+        /// </summary>
+        public string Device { get; set; } = DeviceGroup.Unknown;
 
         /// <summary>Language the form was filled in (e.g. "en", "hi").</summary>
         public string? Language { get; set; }

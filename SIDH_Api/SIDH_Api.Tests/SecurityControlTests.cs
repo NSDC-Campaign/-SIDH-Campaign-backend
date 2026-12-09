@@ -11,7 +11,6 @@ using NSubstitute;
 using SIDH_Api.Controllers;
 using SIDH_Api.DTOs.Auth;
 using SIDH_Api.Helpers;
-using SIDH_Api.Integrations.Ozonetel;
 using SIDH_Api.Interfaces;
 using SIDH_Api.Services.Providers.WhatsApp;
 using Xunit;
@@ -359,67 +358,6 @@ namespace SIDH_Api.Tests
             string changed = "{\"entry\":[{}]}";
             var replay = Meta("s3cret", Context(changed, null, ("X-Hub-Signature-256", Sign("s3cret", Body))));
             Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsAssignableFrom<StatusCodeResult>(await replay.WhatsApp(CancellationToken.None)).StatusCode);
-        }
-
-        private static OzonetelWebhookController Ozonetel(string? secret, ControllerContext context) =>
-            new(Substitute.For<IOzonetelCampaignService>(),
-                Options.Create(new OzonetelSettings { CallbackSecret = secret }),
-                NullLogger<OzonetelWebhookController>.Instance)
-            { ControllerContext = context };
-
-        [Fact]
-        public async Task Ozonetel_rejects_every_call_while_no_callback_secret_is_configured()
-        {
-            var result = await Ozonetel(null, Context("{}", "?token=anything")).UploadResult(CancellationToken.None);
-            Assert.IsType<UnauthorizedResult>(result);
-        }
-
-        [Fact]
-        public async Task Ozonetel_rejects_a_missing_or_wrong_token_and_accepts_the_right_one()
-        {
-            Assert.IsType<UnauthorizedResult>(await Ozonetel("abc123", Context("{}")).UploadResult(CancellationToken.None));
-            Assert.IsType<UnauthorizedResult>(await Ozonetel("abc123", Context("{}", "?token=wrong")).UploadResult(CancellationToken.None));
-
-            var accepted = await Ozonetel("abc123", Context("{}", "?token=abc123")).UploadResult(CancellationToken.None);
-            Assert.IsNotType<UnauthorizedResult>(accepted);
-        }
-    }
-
-    public class LogRedactionTests
-    {
-        private static string Redact(string text)
-        {
-            MethodInfo method = typeof(OzonetelWhatsAppProvider)
-                .GetMethod("RedactForLog", BindingFlags.NonPublic | BindingFlags.Static)!;
-            return (string)method.Invoke(null, new object?[] { text })!;
-        }
-
-        [Fact]
-        public void A_request_body_loses_the_number_the_template_text_and_the_form_link_code()
-        {
-            string body = "{ \"recipient\": { \"id\": \"919818818891\" }, \"kookoo_id\": \"OZNTLWA:918069808457\", "
-                          + "\"parameters\": { \"1\": { \"type\": \"text\", \"text\": \"Asha Verma\" } }, "
-                          + "\"buttonParameters\": [ { \"parameters\": [ { \"type\": \"text\", \"text\": \"QZCBAACCI53RZUMADHGZEVPN62DNJ\" } ] } ] }";
-
-            string redacted = Redact(body);
-
-            Assert.DoesNotContain("919818818891", redacted);
-            Assert.DoesNotContain("98188", redacted);
-            Assert.Contains("8891\"", redacted);            // last four digits survive
-            Assert.Contains("OZNTLWA:918069808457", redacted); // the business number is not candidate data
-            Assert.DoesNotContain("Asha Verma", redacted);
-            Assert.DoesNotContain("QZCBAACCI53RZUMADHGZEVPN62DNJ", redacted);
-            Assert.Contains("[redacted]", redacted);
-        }
-
-        [Fact]
-        public void A_response_body_has_numbers_masked()
-        {
-            string redacted = Redact("{\"id\":\"919995551170\",\"status\":\"accepted\"}");
-
-            Assert.DoesNotContain("9199955", redacted);
-            Assert.Contains("1170", redacted);
-            Assert.Contains("accepted", redacted);
         }
     }
 }

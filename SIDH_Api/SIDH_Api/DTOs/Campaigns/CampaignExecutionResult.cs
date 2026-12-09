@@ -27,5 +27,11 @@ namespace SIDH_Api.DTOs.Campaigns
 
         /// <summary>Left out because their number is flagged as wrong (Numbers to fix).</summary>
         public int ExcludedWrongNumber { get; set; }
+
+        /// <summary>
+        /// Set when sending stopped part way because the gateway refused for a reason every following message would hit
+        /// too (an expired API key, no credit, an inactive template). The candidates after that point were not sent.
+        /// </summary>
+        public string? StoppedReason { get; set; }
     }
 }

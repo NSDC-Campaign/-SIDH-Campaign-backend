@@ -16,7 +16,7 @@ namespace SIDH_Api.Controllers
     {
         private readonly ICampaignService _campaignService;
         private readonly ICampaignExecutionService _executionService;
-        private readonly IOzonetelCampaignService _ozonetelService;
+        private readonly IDialerPushService _dialerPush;
         private readonly ICampaignAudienceService _audienceService;
         private readonly IAuditService _audit;
         private readonly IDialerCampaignDirectory _dialerCampaigns;
@@ -24,14 +24,14 @@ namespace SIDH_Api.Controllers
         public CampaignsController(
             ICampaignService campaignService,
             ICampaignExecutionService executionService,
-            IOzonetelCampaignService ozonetelService,
+            IDialerPushService dialerPush,
             ICampaignAudienceService audienceService,
             IAuditService audit,
             IDialerCampaignDirectory dialerCampaigns)
         {
             _campaignService = campaignService;
             _executionService = executionService;
-            _ozonetelService = ozonetelService;
+            _dialerPush = dialerPush;
             _audienceService = audienceService;
             _audit = audit;
             _dialerCampaigns = dialerCampaigns;
@@ -111,6 +111,43 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await _executionService.ExecuteAsync(id, request ?? new ExecuteCampaignRequest(), GetUserId(), cancellationToken));
         }
 
+        /// <summary>
+        /// Background sending (SMS): records a run and returns at once; the server then sends to the whole audience in
+        /// batches. The body carries the same audience choices as the review screen (Select all or ticked candidates,
+        /// and the held-back candidates ticked back in).
+        /// </summary>
+        [HttpPost("{id:int}/runs")]
+        public async Task<IActionResult> StartRun(int id, [FromBody] ExecuteCampaignRequest request,
+            [FromServices] ICampaignRunService runs, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await runs.StartAsync(id, request ?? new ExecuteCampaignRequest(), GetUserId(), cancellationToken));
+        }
+
+        /// <summary>The campaign's newest background send and its progress (null when it has none).</summary>
+        [HttpGet("{id:int}/runs/current")]
+        public async Task<IActionResult> GetCurrentRun(int id, [FromServices] ICampaignRunService runs, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await runs.GetCurrentAsync(id, cancellationToken));
+        }
+
+        [HttpPost("{id:int}/runs/{runId:int}/pause")]
+        public async Task<IActionResult> PauseRun(int id, int runId, [FromServices] ICampaignRunService runs, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await runs.PauseAsync(id, runId, GetUserId(), cancellationToken));
+        }
+
+        [HttpPost("{id:int}/runs/{runId:int}/resume")]
+        public async Task<IActionResult> ResumeRun(int id, int runId, [FromServices] ICampaignRunService runs, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await runs.ResumeAsync(id, runId, GetUserId(), cancellationToken));
+        }
+
+        [HttpPost("{id:int}/runs/{runId:int}/stop")]
+        public async Task<IActionResult> StopRun(int id, int runId, [FromServices] ICampaignRunService runs, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await runs.StopAsync(id, runId, GetUserId(), cancellationToken));
+        }
+
         /// <summary>Generates encoded per-candidate form links without sending anything (for external campaign operators).</summary>
         [HttpPost("{id:int}/generate-links")]
         public async Task<IActionResult> GenerateFormLinks(int id, [FromBody] GenerateFormLinksRequest request, CancellationToken cancellationToken)
@@ -118,20 +155,18 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await _executionService.GenerateFormLinksAsync(id, request ?? new GenerateFormLinksRequest(), GetUserId(), cancellationToken));
         }
 
-        /// <summary>Pushes the campaign's candidates (phone, reference ID and form links) to its dialer campaign. The old
-        /// "push-to-ozonetel" route stays as an alias until every deployed front end uses the new one.</summary>
+        /// <summary>Pushes the campaign's candidates (phone, reference ID and form links) to its dialer campaign.</summary>
         [HttpPost("{id:int}/push-to-dialer")]
-        [HttpPost("{id:int}/push-to-ozonetel")]
-        public async Task<IActionResult> PushToOzonetel(int id, [FromBody] OzonetelPushRequest request, CancellationToken cancellationToken)
+        public async Task<IActionResult> PushToDialer(int id, [FromBody] DialerPushRequest request, CancellationToken cancellationToken)
         {
-            return ToActionResult(await _ozonetelService.PushAsync(id, request ?? new OzonetelPushRequest(), GetUserId(), cancellationToken));
+            return ToActionResult(await _dialerPush.PushAsync(id, request ?? new DialerPushRequest(), GetUserId(), cancellationToken));
         }
 
         /// <summary>What a push would send — including earlier-campaign non-responders held back for review.</summary>
         [HttpPost("{id:int}/push-preview")]
-        public async Task<IActionResult> GetPushPreview(int id, [FromBody] OzonetelPushRequest request, CancellationToken cancellationToken)
+        public async Task<IActionResult> GetPushPreview(int id, [FromBody] DialerPushRequest request, CancellationToken cancellationToken)
         {
-            return ToActionResult(await _ozonetelService.GetPushPreviewAsync(id, request ?? new OzonetelPushRequest(), cancellationToken));
+            return ToActionResult(await _dialerPush.GetPushPreviewAsync(id, request ?? new DialerPushRequest(), cancellationToken));
         }
 
         /// <summary>
@@ -170,18 +205,35 @@ namespace SIDH_Api.Controllers
             return ToActionResult(result);
         }
 
+        /// <summary>
+        /// One page of the review's "didn't respond to an earlier campaign" group (6 by default), searchable by
+        /// reference ID or name. The same data as the preview's names (no phone numbers); each look is audited by count.
+        /// </summary>
+        [HttpPost("{id:int}/audience-preview/pending")]
+        public async Task<IActionResult> GetPendingPage(int id, [FromBody] HeldBackPageRequest request, CancellationToken cancellationToken)
+        {
+            ServiceResult<HeldBackPage> result = await _audienceService.GetPendingPageAsync(id, request ?? new HeldBackPageRequest(), cancellationToken);
+            if (result.Success && result.Data is { Items.Count: > 0 } data)
+            {
+                int? userId = int.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out int parsed) ? parsed : null;
+                await _audit.LogAsync(userId, "ViewHeldBackCandidates", "SidhCandidate", $"campaign {id}: {data.Items.Count} records",
+                    CancellationToken.None);
+            }
+
+            return ToActionResult(result);
+        }
+
         [HttpPost("{id:int}/audience-preview")]
         public async Task<IActionResult> GetAudiencePreview(int id, [FromBody] CampaignAudienceRequest request, CancellationToken cancellationToken)
         {
             return ToActionResult(await _audienceService.GetPreviewAsync(id, request ?? new CampaignAudienceRequest(), cancellationToken));
         }
 
-        /// <summary>Dialer upload history for this campaign, newest first ("ozonetel-uploads" kept as an alias for now).</summary>
+        /// <summary>Dialer upload history for this campaign, newest first.</summary>
         [HttpGet("{id:int}/dialer-uploads")]
-        [HttpGet("{id:int}/ozonetel-uploads")]
-        public async Task<IActionResult> GetOzonetelUploads(int id, CancellationToken cancellationToken)
+        public async Task<IActionResult> GetDialerUploads(int id, CancellationToken cancellationToken)
         {
-            return ToActionResult(await _ozonetelService.GetUploadsAsync(id, cancellationToken));
+            return ToActionResult(await _dialerPush.GetUploadsAsync(id, cancellationToken));
         }
 
         [HttpGet("{id:int}/dashboard")]

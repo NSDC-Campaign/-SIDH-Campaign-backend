@@ -25,8 +25,11 @@ namespace SIDH_Api.DTOs.Campaigns
 
         public List<int> StateIds { get; set; } = new();
 
-        /// <summary>Ozonetel-side outbound campaign that receives this campaign's bulk data.</summary>
-        public string? OzonetelCampaignName { get; set; }
+        /// <summary>Target languages ("hi", "bn"); empty = any language.</summary>
+        public List<string> LanguageCodes { get; set; } = new();
+
+        /// <summary>The dialer-side campaign (Smartflo dialer campaign ID) that receives this campaign's candidates.</summary>
+        public string? DialerCampaignName { get; set; }
 
         /// <summary>The campaign this one follows up; null for a standalone campaign.</summary>
         public int? SourceCampaignId { get; set; }

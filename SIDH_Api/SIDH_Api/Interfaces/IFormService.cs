@@ -26,6 +26,13 @@ namespace SIDH_Api.Interfaces
         /// </summary>
         Task<ServiceResult<string>> OptOutAsync(string token, CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// Records that a form link was opened, and on what kind of device. Best effort and silent: an unknown or agent
+        /// link records nothing, and nothing about the outcome is returned to the caller.
+        /// </summary>
+        Task RecordOpenAsync(string token, string? userAgent, int? screenWidth, int? screenHeight, bool? touch,
+            CancellationToken cancellationToken = default);
+
         Task<ServiceResult<long>> SubmitAsync(SubmitFormRequest request, string? ipAddress, string? userAgent, CancellationToken cancellationToken = default);
 
         /// <summary>Returns the raw HTML template content for the given stored file name.</summary>

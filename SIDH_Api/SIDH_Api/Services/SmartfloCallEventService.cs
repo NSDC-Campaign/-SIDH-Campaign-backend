@@ -140,12 +140,12 @@ namespace SIDH_Api.Services
             var rows = await _db.CampaignRecipients.AsNoTracking()
                 .Where(r => r.ReferenceId == reference && r.SentDate != null)
                 .Join(_db.Campaigns.AsNoTracking(), r => r.CampaignId, c => c.CampaignId,
-                    (r, c) => new { r.CampaignId, r.SentDate, c.OzonetelCampaignName })
+                    (r, c) => new { r.CampaignId, r.SentDate, c.DialerCampaignName })
                 .OrderByDescending(x => x.SentDate)
                 .ToListAsync(cancellationToken);
 
             // When the event names its dialer campaign (id or name), only a SIDH campaign fed to that one qualifies.
-            var chosen = rows.FirstOrDefault(x => MatchesCampaign(x.OzonetelCampaignName, e))
+            var chosen = rows.FirstOrDefault(x => MatchesCampaign(x.DialerCampaignName, e))
                 ?? (HasCampaign(e) ? null : rows.FirstOrDefault());
             return chosen?.CampaignId;
         }

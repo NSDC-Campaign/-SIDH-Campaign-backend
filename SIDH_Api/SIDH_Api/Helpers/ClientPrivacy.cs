@@ -75,7 +75,14 @@ namespace SIDH_Api.Helpers
                 return "Bot";
             }
 
+            // Keypad (feature) phones. Checked first: a JioPhone's KaiOS browser also says "Android", and Opera Mini on a
+            // keypad phone says "J2ME/MIDP". Device "keypad" is what DeviceGroup counts as a keypad phone.
+            bool keypad = Has("KAIOS") || Has("Series30") || Has("Series40") || Has("S40OviBrowser")
+                          || Has("J2ME") || Has("MIDP") || Has("MAUI");
+
             string os =
+                Has("KAIOS") ? "KaiOS" :
+                keypad ? "Feature" :
                 Has("Android") ? "Android" :
                 Has("iPhone") || Has("iPad") || Has("iPod") ? "iOS" :
                 Has("Windows") ? "Windows" :
@@ -96,6 +103,7 @@ namespace SIDH_Api.Helpers
                 "Other";
 
             string device =
+                keypad ? "keypad" :
                 Has("iPad") || Has("Tablet") ? "tablet" :
                 Has("Mobile") || Has("Android") || Has("iPhone") ? "mobile" :
                 "desktop";

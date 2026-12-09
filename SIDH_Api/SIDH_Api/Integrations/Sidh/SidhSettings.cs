@@ -6,7 +6,19 @@ namespace SIDH_Api.Integrations.Sidh
     /// </summary>
     public class SidhSettings
     {
-        /// <summary>Base URL of the SIDH REST API. When empty, the dev stub service is used.</summary>
+        /// <summary>The value of <see cref="Source"/> that reads candidates from dbo.CandidateImport.</summary>
+        public const string DatabaseSource = "Database";
+
+        /// <summary>
+        /// Where candidates come from: "Api" (default) reads the SIDH REST API at BaseUrl; "Database" reads
+        /// dbo.CandidateImport, a client file loaded into the database (Scripts/2026-12-08_CandidateImport.sql).
+        /// </summary>
+        public string Source { get; set; } = "Api";
+
+        /// <summary>True when <see cref="Source"/> is "Database" (any case).</summary>
+        public bool UsesDatabase => string.Equals(Source?.Trim(), DatabaseSource, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Base URL of the SIDH REST API. When empty (and Source is not "Database"), the dev stub service is used.</summary>
         public string? BaseUrl { get; set; }
 
         /// <summary>
@@ -23,11 +35,20 @@ namespace SIDH_Api.Integrations.Sidh
         /// <summary>Seconds allowed for ONE request (one page). The whole list may take several requests.</summary>
         public int TimeoutSeconds { get; set; } = 30;
 
+        /// <summary>The shortest cache time used (5 minutes). A lower CacheSeconds, other than 0, is raised to it.</summary>
+        public const int MinimumCacheSeconds = 300;
+
         /// <summary>
         /// Seconds to cache the candidate list, so a single campaign send does not
         /// re-fetch the whole list once per recipient. Set to 0 to disable caching.
+        /// Values between 1 and <see cref="MinimumCacheSeconds"/> are raised to it: the whole list is 2.6 lakh
+        /// candidates and hundreds of requests, and re-reading it every minute kept a small App Service too busy to
+        /// open database connections (logins failed with timeouts).
         /// </summary>
-        public int CacheSeconds { get; set; } = 30;
+        public int CacheSeconds { get; set; } = 900;
+
+        /// <summary>The cache time actually used: 0 (off), or CacheSeconds raised to at least the minimum.</summary>
+        public int EffectiveCacheSeconds => CacheSeconds <= 0 ? 0 : Math.Max(CacheSeconds, MinimumCacheSeconds);
 
         /// <summary>
         /// Read the whole list when the API starts, and again in the background before the held copy runs out (at 80%

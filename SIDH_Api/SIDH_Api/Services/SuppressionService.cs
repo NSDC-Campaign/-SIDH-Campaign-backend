@@ -92,6 +92,11 @@ namespace SIDH_Api.Services
         public Task<ServiceResult<SuppressionResponse>> AddFromCandidateAsync(string referenceId, CancellationToken cancellationToken = default) =>
             InsertAsync(referenceId.Trim(), SuppressionChannel.All, SuppressionReason.CandidateRequest, null, null, cancellationToken);
 
+        // A STOP on WhatsApp is about WhatsApp, so only that channel; their other channels and their consent stay as they are.
+        public Task<ServiceResult<SuppressionResponse>> AddFromWhatsAppReplyAsync(string referenceId, CancellationToken cancellationToken = default) =>
+            InsertAsync(referenceId.Trim(), SuppressionChannel.WhatsApp, SuppressionReason.CandidateRequest,
+                "Replied STOP on WhatsApp", null, cancellationToken);
+
         private async Task<ServiceResult<SuppressionResponse>> InsertAsync(
             string referenceId, string channel, string reason, string? note, int? userId, CancellationToken cancellationToken)
         {

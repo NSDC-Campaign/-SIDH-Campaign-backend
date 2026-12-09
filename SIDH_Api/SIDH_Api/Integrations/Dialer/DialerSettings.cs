@@ -1,15 +1,9 @@
 namespace SIDH_Api.Integrations.Dialer
 {
-    /// <summary>Which outbound dialer the application uses (bound from the "Dialer" section).</summary>
+    /// <summary>Outbound dialer settings (bound from the "Dialer" section). The dialer itself is Tata Smartflo.</summary>
     public class DialerSettings
     {
-        public const string Ozonetel = "Ozonetel";
         public const string Smartflo = "Smartflo";
-
-        /// <summary>"Smartflo" (the default) or "Ozonetel" (no longer used, kept only so an old setting still resolves).</summary>
-        public string Provider { get; set; } = Smartflo;
-
-        public bool UsesSmartflo => string.Equals(Provider, Smartflo, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// Candidates one push call sends with "Select all" (the page makes further calls for the rest). Kept small so a
