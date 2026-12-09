@@ -23,11 +23,17 @@ jobs:
         with:
           dotnet-version: '10.x'
 
+      # The solution lives in SIDH_Api/, not at the top of the repo.
       - name: Build with dotnet
-        run: dotnet build --configuration Release
+        run: dotnet build SIDH_Api/SIDH_Api.slnx --configuration Release
 
+      # Nothing is deployed if a test fails.
+      - name: Run tests
+        run: dotnet test SIDH_Api/SIDH_Api.slnx --configuration Release --no-build
+
+      # Publish only the API project (not the test project).
       - name: dotnet publish
-        run: dotnet publish -c Release -o ${{env.DOTNET_ROOT}}/myapp
+        run: dotnet publish SIDH_Api/SIDH_Api/SIDH_Api.csproj -c Release --no-build -o ${{env.DOTNET_ROOT}}/myapp
 
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v4
