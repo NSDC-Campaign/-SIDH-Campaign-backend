@@ -44,7 +44,7 @@ namespace SIDH_Api.Tests
         {
             string[] hosts = AllowedHosts().Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-            Assert.Contains("sidh-h5esftgpaqeeg0cn.canadacentral-01.azurewebsites.net", hosts);
+            Assert.Contains("nsdc-campaign-crm-backend-arb6bpfhfuheg7ff.centralindia-01.azurewebsites.net", hosts);
             Assert.DoesNotContain(hosts, h => h.Contains("azurestaticapps.net", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(hosts, h => h.Contains("://", StringComparison.Ordinal));   // a host name, not a URL
         }
