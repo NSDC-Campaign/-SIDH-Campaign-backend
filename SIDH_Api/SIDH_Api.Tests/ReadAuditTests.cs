@@ -79,7 +79,7 @@ namespace SIDH_Api.Tests
 
             await controller.Query(99, new FormResponseQueryRequest(), CancellationToken.None);
 
-            await audit.DidNotReceiveWithAnyArgs().LogAsync(default, default!, default!, default, default);
+            await audit.DidNotReceiveWithAnyArgs().LogAsync(default, default!, default!, default, TestContext.Current.CancellationToken);
         }
 
         [Fact]

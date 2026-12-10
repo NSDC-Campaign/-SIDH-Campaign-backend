@@ -93,7 +93,7 @@ namespace SIDH_Api.Tests
             var (provider, handler) = Build(_ => Json("""{"id":"bf07a16a-79ed"}"""),
                 s => s.LanguageCodes["hi"] = "hi_IN");
 
-            WhatsAppProviderResult result = await provider.SendAsync(Message(), null);
+            WhatsAppProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Equal("bf07a16a-79ed", result.ProviderMessageId);
@@ -131,7 +131,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("""{"id":"x"}"""));
 
-            await provider.SendAsync(Message(parameters: new[] { "One", "" }), null);
+            await provider.SendAsync(Message(parameters: new[] { "One", "" }), null, TestContext.Current.CancellationToken);
 
             using JsonDocument doc = JsonDocument.Parse(handler.Calls[0].Body);
             JsonElement values = doc.RootElement.GetProperty("template").GetProperty("components")[0].GetProperty("parameters");
@@ -148,7 +148,7 @@ namespace SIDH_Api.Tests
                 s.UrlButtonIndex = null;
             });
 
-            WhatsAppProviderResult result = await provider.SendAsync(Message(formLinkCode: null), null);
+            WhatsAppProviderResult result = await provider.SendAsync(Message(formLinkCode: null), null, TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             using JsonDocument doc = JsonDocument.Parse(handler.Calls[0].Body);
@@ -160,7 +160,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("{}"), s => s.ApiKey = " ");
 
-            WhatsAppProviderResult result = await provider.SendAsync(Message(), null);
+            WhatsAppProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.True(result.StopSending);
@@ -173,8 +173,8 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("""{"id":"x"}"""));
 
-            WhatsAppProviderResult noLink = await provider.SendAsync(Message(formLinkCode: null), null);
-            WhatsAppProviderResult noDetails = await provider.SendAsync(Message(withVariables: false), null);
+            WhatsAppProviderResult noLink = await provider.SendAsync(Message(formLinkCode: null), null, TestContext.Current.CancellationToken);
+            WhatsAppProviderResult noDetails = await provider.SendAsync(Message(withVariables: false), null, TestContext.Current.CancellationToken);
 
             Assert.False(noLink.Success);
             Assert.False(noLink.StopSending);
@@ -195,7 +195,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, _) = Build(_ => Json(Error(status, error, code, "details here"), (HttpStatusCode)status));
 
-            WhatsAppProviderResult result = await provider.SendAsync(Message(), null);
+            WhatsAppProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Equal(WhatsAppStatus.Failed, result.Status);
@@ -208,7 +208,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, _) = Build(_ => Json(Error(401, "UNAUTHORIZED", "AUTH_FAILED", "JWT - Auth-Token not valid")));
 
-            WhatsAppProviderResult result = await provider.SendAsync(Message(), null);
+            WhatsAppProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.True(result.StopSending);
@@ -236,7 +236,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json(body));
 
-            WhatsAppTemplateCheck check = await provider.CheckTemplateAsync("pct_survey", "hi", null);
+            WhatsAppTemplateCheck check = await provider.CheckTemplateAsync("pct_survey", "hi", null, TestContext.Current.CancellationToken);
 
             Assert.Equal(expected, check.Outcome);
             Assert.Equal("/templates/template?name=pct_survey&language=hi", handler.Calls.Single().PathAndQuery);
@@ -249,8 +249,8 @@ namespace SIDH_Api.Tests
             var (refused, _) = Build(_ => Json(Error(401, "UNAUTHORIZED", "AUTH_FAILED", "bad"), HttpStatusCode.Unauthorized));
             var (off, offHandler) = Build(_ => Json("{}"), s => s.CheckTemplateBeforeRun = false);
 
-            Assert.Equal(WhatsAppTemplateCheckOutcome.Halt, (await refused.CheckTemplateAsync("t", "en", null)).Outcome);
-            Assert.Equal(WhatsAppTemplateCheckOutcome.NotChecked, (await off.CheckTemplateAsync("t", "en", null)).Outcome);
+            Assert.Equal(WhatsAppTemplateCheckOutcome.Halt, (await refused.CheckTemplateAsync("t", "en", null, TestContext.Current.CancellationToken)).Outcome);
+            Assert.Equal(WhatsAppTemplateCheckOutcome.NotChecked, (await off.CheckTemplateAsync("t", "en", null, TestContext.Current.CancellationToken)).Outcome);
             Assert.Empty(offHandler.Calls);
         }
 
@@ -260,10 +260,10 @@ namespace SIDH_Api.Tests
             var (configured, _) = Build(_ => Json("{}"));
             var (empty, _) = Build(_ => Json("{}"), s => s.DefaultTemplateName = "");
 
-            WhatsAppTemplateInfo only = Assert.Single(await configured.GetTemplatesAsync(null));
+            WhatsAppTemplateInfo only = Assert.Single(await configured.GetTemplatesAsync(null, TestContext.Current.CancellationToken));
             Assert.Equal("pct_survey", only.Name);
             Assert.Equal(1, only.ParameterCount);
-            Assert.Empty(await empty.GetTemplatesAsync(null));
+            Assert.Empty(await empty.GetTemplatesAsync(null, TestContext.Current.CancellationToken));
         }
 
         // ------------------------------------------------------------------ tracking value
@@ -414,7 +414,7 @@ namespace SIDH_Api.Tests
             IActionResult result = await controller.Receive(CancellationToken.None);
 
             Assert.IsType<UnauthorizedResult>(result);
-            await service.DidNotReceiveWithAnyArgs().ApplyDeliveryReportsAsync(default!, default);
+            await service.DidNotReceiveWithAnyArgs().ApplyDeliveryReportsAsync(default!, TestContext.Current.CancellationToken);
         }
 
         [Fact]
@@ -444,7 +444,7 @@ namespace SIDH_Api.Tests
             await stopService.Received(1).ApplyOptOutRepliesAsync(
                 Arg.Is<IReadOnlyList<WhatsAppInboundReply>>(r => r.Count == 1 && r[0].FromNumber == "919876543210"),
                 Arg.Any<CancellationToken>());
-            await helloService.DidNotReceiveWithAnyArgs().ApplyOptOutRepliesAsync(default!, default);
+            await helloService.DidNotReceiveWithAnyArgs().ApplyOptOutRepliesAsync(default!, TestContext.Current.CancellationToken);
         }
     }
 }

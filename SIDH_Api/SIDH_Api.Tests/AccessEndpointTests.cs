@@ -122,7 +122,7 @@ namespace SIDH_Api.Tests
             Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
 
             context.Response.Body.Position = 0;
-            string json = await new StreamReader(context.Response.Body).ReadToEndAsync();
+            string json = await new StreamReader(context.Response.Body).ReadToEndAsync(TestContext.Current.CancellationToken);
             JsonElement body = JsonDocument.Parse(json).RootElement;
             Assert.False(body.GetProperty("success").GetBoolean());
             Assert.Equal(JsonForbiddenResultHandler.Message, body.GetProperty("message").GetString());

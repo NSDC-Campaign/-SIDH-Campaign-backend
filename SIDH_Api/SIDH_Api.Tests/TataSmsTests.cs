@@ -72,7 +72,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("""{"id":"8d2f6c1a-4b3e"}"""));
 
-            SmsProviderResult result = await provider.SendAsync(Message(), null);
+            SmsProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Equal("8d2f6c1a-4b3e", result.ProviderMessageId);
@@ -99,7 +99,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("""{"id":"m-2"}"""));
 
-            SmsProviderResult result = await provider.SendAsync(Message(values: Array.Empty<string>()), null);
+            SmsProviderResult result = await provider.SendAsync(Message(values: Array.Empty<string>()), null, TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             using JsonDocument doc = JsonDocument.Parse(Assert.Single(handler.Calls).Body);
@@ -111,7 +111,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("{}"), apiKey: null);
 
-            SmsProviderResult result = await provider.SendAsync(Message(), null);
+            SmsProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.True(result.StopSending);
@@ -125,7 +125,7 @@ namespace SIDH_Api.Tests
             var (provider, handler) = Build(_ => Json("{}"));
             var message = new SmsProviderMessage { MobileNumber = "9876543210", Message = "hello" };
 
-            SmsProviderResult result = await provider.SendAsync(message, null);
+            SmsProviderResult result = await provider.SendAsync(message, null, TestContext.Current.CancellationToken);
 
             Assert.True(result.StopSending);
             Assert.Empty(handler.Calls);
@@ -136,7 +136,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("{}"));
 
-            SmsProviderResult result = await provider.SendAsync(Message(templateName: "  "), null);
+            SmsProviderResult result = await provider.SendAsync(Message(templateName: "  "), null, TestContext.Current.CancellationToken);
 
             Assert.True(result.StopSending);
             Assert.Contains("'hi'", result.ErrorMessage);
@@ -148,7 +148,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, handler) = Build(_ => Json("{}"));
 
-            SmsProviderResult result = await provider.SendAsync(Message(values: new[] { new string('a', 201) }), null);
+            SmsProviderResult result = await provider.SendAsync(Message(values: new[] { new string('a', 201) }), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.False(result.StopSending);
@@ -170,7 +170,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, _) = Build(_ => Json(Error(code, "from Tata"), status));
 
-            SmsProviderResult result = await provider.SendAsync(Message(), null);
+            SmsProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Equal(SmsStatus.Failed, result.Status);
@@ -194,7 +194,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, _) = Build(_ => Json("{}"));
 
-            SmsProviderResult result = await provider.SendAsync(Message(), null);
+            SmsProviderResult result = await provider.SendAsync(Message(), null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.False(result.StopSending);
@@ -216,8 +216,7 @@ namespace SIDH_Api.Tests
         {
             var (provider, _) = Build(_ => Json("{}"));
 
-            SmsProviderTemplateResult result = await provider.CreateTemplateAsync(
-                new SmsProviderTemplateDraft { Name = "x", Content = "y" }, null);
+            SmsProviderTemplateResult result = await provider.CreateTemplateAsync(new SmsProviderTemplateDraft { Name = "x", Content = "y" }, null, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Contains("Template Manager", result.ErrorMessage);

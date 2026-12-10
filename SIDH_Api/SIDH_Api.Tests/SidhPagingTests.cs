@@ -89,7 +89,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 11, IgnoresPaging = true };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(11, all.Count);
             Assert.Equal(2, api.Calls.Count);   // the first page, then one that brings nothing new
@@ -101,7 +101,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 250, IgnoresPaging = true };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(250, all.Count);
             Assert.Single(api.Calls);   // more than the limit came back: that was the whole list
@@ -112,7 +112,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 250 };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(250, all.Count);
             Assert.Equal(new[] { "offset=0", "offset=100", "offset=200", "offset=250" },
@@ -125,7 +125,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 1050, Envelope = true };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(1050, all.Count);
             Assert.Equal(11, api.Calls.Count);   // 0, 100, ... 1000: no empty page needed when the total is known
@@ -137,7 +137,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 230, Envelope = true, MaxLimit = 50 };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(230, all.Count);
             Assert.Contains(api.Calls, c => c.Contains("offset=50&limit=50"));
@@ -148,7 +148,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 230, MaxLimit = 50 };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(230, all.Count);
         }
@@ -158,7 +158,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 250, RepeatsBoundaryRecord = true };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(250, all.Count);
             Assert.Equal(250, all.Select(c => c.ReferenceId).Distinct().Count());
@@ -169,7 +169,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 500, NeverEnds = true };
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() => Build(api, s => s.MaxPages = 20).GetCandidatesAsync());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Build(api, s => s.MaxPages = 20).GetCandidatesAsync(TestContext.Current.CancellationToken));
         }
 
         [Fact]
@@ -177,7 +177,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 30, FailFirstCalls = 1 };
 
-            var all = await Build(api).GetCandidatesAsync();
+            var all = await Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(30, all.Count);
         }
@@ -198,7 +198,7 @@ namespace SIDH_Api.Tests
         {
             var noKey = new SidhCandidateService(new HttpClient(new Refuses()) { BaseAddress = new Uri("https://sidh.test/") },
                 new MemoryCache(new MemoryCacheOptions()), Options.Create(new SidhSettings { CacheSeconds = 0 }), NullLogger<SidhCandidateService>.Instance);
-            var missing = await Assert.ThrowsAsync<HttpRequestException>(() => noKey.GetCandidatesAsync());
+            var missing = await Assert.ThrowsAsync<HttpRequestException>(() => noKey.GetCandidatesAsync(TestContext.Current.CancellationToken));
             Assert.Contains("no API key is configured", missing.Message);
             Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
 
@@ -207,7 +207,7 @@ namespace SIDH_Api.Tests
             http.DefaultRequestHeaders.Add("X-Api-Key", "wrong-key-value");
             var withKey = new SidhCandidateService(http, new MemoryCache(new MemoryCacheOptions()),
                 Options.Create(new SidhSettings { CacheSeconds = 0, ApiKey = "wrong-key-value" }), NullLogger<SidhCandidateService>.Instance);
-            var refused = await Assert.ThrowsAsync<HttpRequestException>(() => withKey.GetCandidatesAsync());
+            var refused = await Assert.ThrowsAsync<HttpRequestException>(() => withKey.GetCandidatesAsync(TestContext.Current.CancellationToken));
             Assert.Contains("was not accepted", refused.Message);
             Assert.DoesNotContain("wrong-key-value", refused.Message);
             Assert.Equal("wrong-key-value", handler.KeySeen);
@@ -218,7 +218,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 30, FailFirstCalls = 100 };
 
-            await Assert.ThrowsAsync<HttpRequestException>(() => Build(api).GetCandidatesAsync());
+            await Assert.ThrowsAsync<HttpRequestException>(() => Build(api).GetCandidatesAsync(TestContext.Current.CancellationToken));
         }
 
         [Fact]
@@ -226,7 +226,7 @@ namespace SIDH_Api.Tests
         {
             var api = new FakeSidh { Records = 5 };
 
-            await Build(api, s => s.UsersPath = "/api/sidhcandidates?code=abc").GetCandidatesAsync();
+            await Build(api, s => s.UsersPath = "/api/sidhcandidates?code=abc").GetCandidatesAsync(TestContext.Current.CancellationToken);
 
             Assert.StartsWith("/api/sidhcandidates?code=abc&offset=0&limit=100", api.Calls[0]);
         }
@@ -235,11 +235,11 @@ namespace SIDH_Api.Tests
         public async Task Other_parameter_names_and_no_paging_are_settings()
         {
             var named = new FakeSidh { Records = 5 };
-            await Build(named, s => { s.OffsetParameter = "skip"; s.LimitParameter = "take"; }).GetCandidatesAsync();
+            await Build(named, s => { s.OffsetParameter = "skip"; s.LimitParameter = "take"; }).GetCandidatesAsync(TestContext.Current.CancellationToken);
             Assert.Contains("skip=0&take=100", named.Calls[0]);
 
             var whole = new FakeSidh { Records = 5 };
-            var all = await Build(whole, s => s.PageSize = 0).GetCandidatesAsync();
+            var all = await Build(whole, s => s.PageSize = 0).GetCandidatesAsync(TestContext.Current.CancellationToken);
             Assert.Equal(5, all.Count);
             Assert.Equal("/api/sidhcandidates", Assert.Single(whole.Calls));
         }
@@ -287,15 +287,15 @@ namespace SIDH_Api.Tests
             var api = new StatesApi();
             var sidh = BuildStates(api);
 
-            Assert.Equal(150, await sidh.CountAsync(new[] { 8 }));
-            Assert.Equal(300, await sidh.CountAsync(new[] { 20, 8 }));
-            Assert.Equal(300, await sidh.CountAsync(Array.Empty<int>()));
+            Assert.Equal(150, await sidh.CountAsync(new[] { 8 }, TestContext.Current.CancellationToken));
+            Assert.Equal(300, await sidh.CountAsync(new[] { 20, 8 }, TestContext.Current.CancellationToken));
+            Assert.Equal(300, await sidh.CountAsync(Array.Empty<int>(), TestContext.Current.CancellationToken));
 
             Assert.Equal(3, api.Calls.Count);   // one per count, never the whole list
             Assert.Contains("stateId=8,20", api.Calls[1]);   // several states in one request, in a stable order
             Assert.All(api.Calls, c => Assert.Contains("limit=1", c));
 
-            Assert.Equal(150, await sidh.CountAsync(new[] { 8 }));   // remembered for the cache time
+            Assert.Equal(150, await sidh.CountAsync(new[] { 8 }, TestContext.Current.CancellationToken));   // remembered for the cache time
             Assert.Equal(3, api.Calls.Count);
         }
 
@@ -304,7 +304,7 @@ namespace SIDH_Api.Tests
         {
             var api = new StatesApi { IgnoresStateFilter = true };
 
-            int count = await BuildStates(api).CountAsync(new[] { 20 });
+            int count = await BuildStates(api).CountAsync(new[] { 20 }, TestContext.Current.CancellationToken);
 
             Assert.Equal(150, count);   // not 300, the total of everyone
             Assert.True(api.Calls.Count > 1);
@@ -315,7 +315,7 @@ namespace SIDH_Api.Tests
         {
             var api = new StatesApi { ReportsTotal = false };
 
-            Assert.Equal(150, await BuildStates(api).CountAsync(new[] { 8 }));
+            Assert.Equal(150, await BuildStates(api).CountAsync(new[] { 8 }, TestContext.Current.CancellationToken));
         }
 
         // ------------------------------------------------------------------ reading by state, refreshing
@@ -325,7 +325,7 @@ namespace SIDH_Api.Tests
         {
             var api = new StatesApi();
 
-            IReadOnlyList<SidhCandidate> haryana = await BuildStates(api).GetCandidatesInStatesAsync(new[] { 8 });
+            IReadOnlyList<SidhCandidate> haryana = await BuildStates(api).GetCandidatesInStatesAsync(new[] { 8 }, TestContext.Current.CancellationToken);
 
             Assert.Equal(150, haryana.Count);
             Assert.All(haryana, c => Assert.Equal(8, c.StateId));
@@ -337,10 +337,10 @@ namespace SIDH_Api.Tests
         {
             var api = new StatesApi();
             var sidh = BuildStates(api);
-            await sidh.GetCandidatesAsync();
+            await sidh.GetCandidatesAsync(TestContext.Current.CancellationToken);
             int callsAfterFullRead = api.Calls.Count;
 
-            IReadOnlyList<SidhCandidate> punjab = await sidh.GetCandidatesInStatesAsync(new[] { 20 });
+            IReadOnlyList<SidhCandidate> punjab = await sidh.GetCandidatesInStatesAsync(new[] { 20 }, TestContext.Current.CancellationToken);
 
             Assert.Equal(150, punjab.Count);
             Assert.Equal(callsAfterFullRead, api.Calls.Count);
@@ -351,7 +351,7 @@ namespace SIDH_Api.Tests
         {
             var api = new StatesApi { IgnoresStateFilter = true };
 
-            IReadOnlyList<SidhCandidate> result = await BuildStates(api).GetCandidatesInStatesAsync(new[] { 20 });
+            IReadOnlyList<SidhCandidate> result = await BuildStates(api).GetCandidatesInStatesAsync(new[] { 20 }, TestContext.Current.CancellationToken);
 
             // The whole list (300) came back, but the audience then keeps only state 20; what matters here is that the
             // filtered read was not trusted and cached as if it were Punjab.
@@ -364,13 +364,13 @@ namespace SIDH_Api.Tests
         {
             var api = new StatesApi();
             var sidh = BuildStates(api);
-            IReadOnlyList<SidhCandidate> first = await sidh.GetCandidatesAsync();
+            IReadOnlyList<SidhCandidate> first = await sidh.GetCandidatesAsync(TestContext.Current.CancellationToken);
             int calls = api.Calls.Count;
 
-            await sidh.RefreshAsync();
+            await sidh.RefreshAsync(TestContext.Current.CancellationToken);
             Assert.True(api.Calls.Count > calls);   // read again
 
-            IReadOnlyList<SidhCandidate> after = await sidh.GetCandidatesAsync();
+            IReadOnlyList<SidhCandidate> after = await sidh.GetCandidatesAsync(TestContext.Current.CancellationToken);
             Assert.NotSame(first, after);            // the fresh copy is the one in use
             Assert.Equal(300, after.Count);
         }

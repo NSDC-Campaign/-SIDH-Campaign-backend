@@ -173,7 +173,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Equal("b-9", result.TransactionId);
@@ -194,7 +194,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            await client.UploadBatchAsync(Batch());
+            await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             var upload = handler.Calls.Single(c => c.Path == "/v1/broadcast/leads/41");
             using JsonDocument doc = JsonDocument.Parse(upload.Body);
@@ -225,7 +225,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             var create = handler.Calls.Single(c => c.Path == "/v1/broadcast/list");
@@ -254,7 +254,7 @@ namespace SIDH_Api.Tests
         {
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildForUpload(s => s.SendFullFormLinks = true);
 
-            await client.UploadBatchAsync(Batch());
+            await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             JsonElement first = FirstLead(handler);
             Assert.Equal("https://spa.test/form/cand1", first.GetProperty("field_6").GetString());
@@ -266,7 +266,7 @@ namespace SIDH_Api.Tests
         {
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildForUpload(s => s.CandidateUrlField = "");
 
-            await client.UploadBatchAsync(Batch());
+            await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             JsonElement first = FirstLead(handler);
             Assert.Equal(new[] { "field_0", "field_5", "field_7", "field_8" }, first.EnumerateObject().Select(p => p.Name).OrderBy(n => n));
@@ -286,7 +286,7 @@ namespace SIDH_Api.Tests
                 ProviderCampaign = batch.ProviderCampaign,
                 Leads = batch.Leads,
                 FormLinkBase = null,
-            });
+            }, TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Equal("agent1", FirstLead(handler).GetProperty("field_7").GetString());
@@ -305,7 +305,7 @@ namespace SIDH_Api.Tests
                 ProviderCampaign = batch.ProviderCampaign,
                 Leads = batch.Leads,
                 FormLinkBase = null,
-            });
+            }, TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Contains("PublicBaseUrl", result.ErrorMessage);
@@ -324,7 +324,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            Assert.True((await client.UploadBatchAsync(Batch())).Success);
+            Assert.True((await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken)).Success);
             Assert.Equal(1, handler.Calls.Count(c => c.Path == "/v1/broadcast/lists"));
         }
 
@@ -339,7 +339,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Contains("id could not be found", result.ErrorMessage);
@@ -356,7 +356,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Contains("HTTP 400", result.ErrorMessage);
@@ -368,7 +368,7 @@ namespace SIDH_Api.Tests
             (SmartfloDialerClient client, ScriptedHandler handler) = Build((m, path, _) =>
                 Json("""{"success":false,"message":"The username or password is incorrect."}""", HttpStatusCode.Unauthorized));
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Contains("sign-in failed", result.ErrorMessage);
@@ -382,7 +382,7 @@ namespace SIDH_Api.Tests
             (SmartfloDialerClient client, ScriptedHandler handler) = Build((m, p, b) => Json("{}"), s => { s.Email = null; s.Password = null; });
 
             Assert.False(client.IsConfigured);
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.False(result.Success);
             Assert.Empty(handler.Calls);
@@ -403,12 +403,12 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            Assert.True((await client.UploadBatchAsync(Batch())).Success);
+            Assert.True((await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken)).Success);
             Assert.Equal(2, logins);   // one to start, one after the 401
             Assert.Equal("tok-2", handler.Calls.Last(c => c.Path == "/v1/broadcast/leads/41").Auth);
 
             // A second push reuses the renewed token.
-            Assert.True((await client.UploadBatchAsync(Batch())).Success);
+            Assert.True((await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken)).Success);
             Assert.Equal(2, logins);
         }
 
@@ -422,7 +422,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             }, s => { s.ApiToken = "portal-token"; s.Email = null; s.Password = null; });
 
-            Assert.True((await client.UploadBatchAsync(Batch())).Success);
+            Assert.True((await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken)).Success);
             Assert.DoesNotContain(handler.Calls, c => c.Path == "/v1/auth/login");
             Assert.All(handler.Calls, c => Assert.Equal("portal-token", c.Auth));
         }
@@ -439,7 +439,7 @@ namespace SIDH_Api.Tests
                 _ => Json("{}", HttpStatusCode.NotFound),
             });
 
-            Assert.True((await client.UploadBatchAsync(Batch())).Success);
+            Assert.True((await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken)).Success);
             Assert.Equal(2, uploads);
         }
 
@@ -492,7 +492,7 @@ namespace SIDH_Api.Tests
         {
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign(CampaignWithOneList);
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Contains("was attached to dialer campaign dialer-9", result.Note);
@@ -516,7 +516,7 @@ namespace SIDH_Api.Tests
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign(
                 """{"data":{"name":"test dialer","lead_list_map":[{"list_id":"41","list_status":"1"}]}}""");
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.Contains("is attached to dialer campaign dialer-9", result.Note);
             Assert.DoesNotContain(handler.Calls, c => c.Method == HttpMethod.Put);
@@ -528,7 +528,7 @@ namespace SIDH_Api.Tests
             // No lead_list_map in the answer: sending only ours could drop lists we cannot see.
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign("""{"data":{"name":"test dialer"}}""");
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Contains("could not be read, so nothing was changed", result.Note);
@@ -542,7 +542,7 @@ namespace SIDH_Api.Tests
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign(
                 """{"data":{"name":"test dialer","lead_list_map":[{"list_id":1,"list_status":1},{"list_id":2,"list_status":1},{"list_id":3,"list_status":1},{"list_id":4,"list_status":0}]}}""");
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.Contains("maximum is 3", result.Note);
             Assert.DoesNotContain(handler.Calls, c => c.Method == HttpMethod.Put);
@@ -556,7 +556,7 @@ namespace SIDH_Api.Tests
                 CampaignWithOneList,
                 afterPut: body => WithMap(CampaignWithOneList, body).Replace("\"dial_method\":\"1\"", "\"dial_method\":null"));
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Contains("also changed these campaign settings: dial_method", result.Note);
@@ -567,7 +567,7 @@ namespace SIDH_Api.Tests
         {
             (SmartfloDialerClient client, _) = BuildWithCampaign(CampaignWithOneList, putStatus: HttpStatusCode.BadRequest);
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success);
             Assert.Contains("would not attach", result.Note);
@@ -579,7 +579,7 @@ namespace SIDH_Api.Tests
         {
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign(CampaignWithOneList, configure: s => s.AutoAttachList = false);
 
-            DialerUploadResult result = await client.UploadBatchAsync(Batch());
+            DialerUploadResult result = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             Assert.Contains("In the Smartflo portal", result.Note);
             Assert.DoesNotContain(handler.Calls, c => c.Path.StartsWith("/v1/dialer/campaign"));
@@ -590,12 +590,12 @@ namespace SIDH_Api.Tests
         {
             (SmartfloDialerClient client, ScriptedHandler handler) = BuildWithCampaign(CampaignWithOneList);
 
-            DialerUploadResult first = await client.UploadBatchAsync(Batch());
+            DialerUploadResult first = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
             int listLookups = handler.Calls.Count(c => c.Path == "/v1/broadcast/lists");
             int campaignCalls = handler.Calls.Count(c => c.Path.StartsWith("/v1/dialer/campaign"));
 
-            DialerUploadResult second = await client.UploadBatchAsync(Batch());
-            DialerUploadResult third = await client.UploadBatchAsync(Batch());
+            DialerUploadResult second = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
+            DialerUploadResult third = await client.UploadBatchAsync(Batch(), TestContext.Current.CancellationToken);
 
             // Three uploads, but the list was looked up and the campaign checked only for the first.
             Assert.Equal(3, handler.Calls.Count(c => c.Path.StartsWith("/v1/broadcast/leads/")));

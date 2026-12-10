@@ -29,7 +29,8 @@ jobs:
 
       # Nothing is deployed if a test fails.
       - name: Run tests
-        run: dotnet test SIDH_Api/SIDH_Api.slnx --configuration Release --no-build
+        # global.json switches dotnet test to Microsoft.Testing.Platform (needed by xunit v3), which takes --solution.
+        run: dotnet test --solution SIDH_Api/SIDH_Api.slnx --configuration Release --no-build
 
       # Publish only the API project (not the test project).
       - name: dotnet publish
