@@ -77,7 +77,8 @@ namespace SIDH_Api.Services
         }
 
         public async Task<int> EnsureRecipientsAsync(
-            int campaignId, IReadOnlyCollection<string> referenceIds, int userId, CancellationToken cancellationToken = default)
+            int campaignId, IReadOnlyCollection<string> referenceIds, int userId,
+            IReadOnlyDictionary<string, string>? languages = null, CancellationToken cancellationToken = default)
         {
             List<string> wanted = referenceIds
                 .Where(r => !string.IsNullOrWhiteSpace(r))
@@ -107,10 +108,30 @@ namespace SIDH_Api.Services
                     CampaignId = campaignId,
                     ReferenceId = r,
                     Token = SecureTokenGenerator.Generate(),
+                    Language = LanguageOf(languages, r),
                     DeliveryStatus = "Pending",
                     FormSubmitted = false,
                 })
                 .ToList();
+
+            // People who already had a row: bring their language up to date, one update per language.
+            if (languages is { Count: > 0 })
+            {
+                foreach (IGrouping<string, string> group in existing
+                             .Select(r => (Ref: r, Lang: LanguageOf(languages, r)))
+                             .Where(x => x.Lang is not null)
+                             .GroupBy(x => x.Lang!, x => x.Ref))
+                {
+                    string lang = group.Key;
+                    foreach (string[] slice in group.Chunk(1000))
+                    {
+                        await _db.CampaignRecipients
+                            .Where(r => r.CampaignId == campaignId && slice.Contains(r.ReferenceId)
+                                        && (r.Language == null || r.Language != lang))
+                            .ExecuteUpdateAsync(s => s.SetProperty(r => r.Language, lang), cancellationToken);
+                    }
+                }
+            }
 
             if (created.Count == 0)
             {
@@ -131,6 +152,11 @@ namespace SIDH_Api.Services
 
             return created.Count;
         }
+
+        private static string? LanguageOf(IReadOnlyDictionary<string, string>? languages, string referenceId) =>
+            languages is not null && languages.TryGetValue(referenceId, out string? lang) && !string.IsNullOrWhiteSpace(lang)
+                ? lang.Trim()
+                : null;
 
         public async Task UpdateDeliveryAsync(
             int campaignId, string referenceId, string? status,

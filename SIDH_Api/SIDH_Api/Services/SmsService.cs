@@ -33,6 +33,7 @@ namespace SIDH_Api.Services
         private readonly ISuppressionService _suppressions;
         private readonly INumberFlagService _flags;
         private readonly ITemplateRenderer _renderer;
+        private readonly IStateService _states;
         private readonly AppSettings _app;
         private readonly ILogger<SmsService> _logger;
 
@@ -45,6 +46,7 @@ namespace SIDH_Api.Services
             ISuppressionService suppressions,
             INumberFlagService flags,
             ITemplateRenderer renderer,
+            IStateService states,
             IOptions<AppSettings> app,
             ILogger<SmsService> logger)
         {
@@ -56,6 +58,7 @@ namespace SIDH_Api.Services
             _suppressions = suppressions;
             _flags = flags;
             _renderer = renderer;
+            _states = states;
             _app = app.Value;
             _logger = logger;
         }
@@ -660,6 +663,10 @@ namespace SIDH_Api.Services
         /// Composes the SMS from the campaign's template in the recipient's language (English when that language has no
         /// active variant): the full text, the gateway's template name for that language, and the variable values in the
         /// order the variables appear in the text. Null when the campaign has no SMS template or no usable variant.
+        ///
+        /// A bulk send saves the language on the recipient before it gets here. A recipient with none saved yet (a single
+        /// SMS sent from the screen) gets the same rule as a bulk send: preferred language, else their state's, else
+        /// English. The language actually used is then saved, so the candidate's form opens in it too.
         /// </summary>
         private async Task<ComposedTemplate?> ComposeTemplateAsync(
             int? smsTemplateId, long? campaignRecipientId, string token, SidhCandidate candidate, CancellationToken cancellationToken)
@@ -675,7 +682,15 @@ namespace SIDH_Api.Services
                     .Select(r => r.Language)
                     .FirstOrDefaultAsync(cancellationToken)
                 : null;
-            language = string.IsNullOrWhiteSpace(language) ? "en" : language.Trim();
+            bool saveLanguage = false;
+            if (string.IsNullOrWhiteSpace(language))
+            {
+                IReadOnlyDictionary<string, string?> stateLanguages = await _states.GetStateLanguageMapAsync(cancellationToken);
+                language = CandidateLanguage.Resolve(candidate, stateLanguages);
+                saveLanguage = campaignRecipientId is not null;
+            }
+
+            language = language.Trim();
 
             List<SmsTemplateLanguage> variants = await _db.SmsTemplateLanguages.AsNoTracking()
                 .Where(l => l.TemplateId == templateId && l.IsActive)
@@ -686,6 +701,14 @@ namespace SIDH_Api.Services
             if (variant is null)
             {
                 return null;
+            }
+
+            if (saveLanguage)
+            {
+                // Only while still unset, so a language a bulk send saved meanwhile is never overwritten.
+                await _db.CampaignRecipients
+                    .Where(r => r.CampaignRecipientId == campaignRecipientId && (r.Language == null || r.Language == ""))
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Language, variant.Language), cancellationToken);
             }
 
             Dictionary<string, string?> values = TemplateVariables.ForCandidate(candidate, _app.PublicBaseUrl, token);

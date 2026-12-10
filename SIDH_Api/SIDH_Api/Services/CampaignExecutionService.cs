@@ -485,7 +485,9 @@ namespace SIDH_Api.Services
             {
                 // Recipient (secure token) is still created so submissions, the recipient
                 // list, and the completion dashboard all work exactly as for sent campaigns.
-                await _recipients.EnsureRecipientAsync(campaignId, candidate.ReferenceId, userId, cancellationToken: cancellationToken);
+                // With the candidate's language (preferred, else their state's, else English), so either link opens the form in it.
+                await _recipients.EnsureRecipientAsync(
+                    campaignId, candidate.ReferenceId, userId, targeting.LanguageOf(candidate), cancellationToken);
 
                 // Channel sealed into the link: a submission reports the channel the
                 // link was minted for, regardless of later campaign edits.

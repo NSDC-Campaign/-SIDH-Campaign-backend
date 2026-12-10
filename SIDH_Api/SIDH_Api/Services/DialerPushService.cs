@@ -37,6 +37,7 @@ namespace SIDH_Api.Services
         private readonly AppSettings _app;
         private readonly IAuditService _audit;
         private readonly CampaignRulesSettings _rules;
+        private readonly IStateService _states;
         private readonly ILogger<DialerPushService> _logger;
 
         public DialerPushService(
@@ -49,6 +50,7 @@ namespace SIDH_Api.Services
             IAuditService audit,
             IOptions<CampaignRulesSettings> rules,
             IOptions<DialerSettings> dialerSettings,
+            IStateService states,
             ILogger<DialerPushService> logger)
         {
             _db = db;
@@ -59,6 +61,7 @@ namespace SIDH_Api.Services
             _app = app.Value;
             _audit = audit;
             _rules = rules.Value;
+            _states = states;
             _chunkSize = Math.Clamp(dialerSettings.Value.PushChunkSize, 100, MaxPushChunkSize);
             _logger = logger;
         }
@@ -183,10 +186,21 @@ namespace SIDH_Api.Services
 
             // Recipients (secure tokens) exist before the data leaves us, so a submission from either link reconciles to
             // this campaign. Created for the whole chunk at once: one lookup and one insert, not two trips per person.
+            // Each person's language (preferred, else their state's, else English) is saved too, so the form opens in it,
+            // for the candidate's link and the agent's alike.
+            List<SidhCandidate> withPhone = targets.Where(c => !string.IsNullOrWhiteSpace(c.MobileNumber)).ToList();
+            IReadOnlyDictionary<string, string?> stateLanguages = await _states.GetStateLanguageMapAsync(cancellationToken);
+            var languages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (SidhCandidate c in withPhone)
+            {
+                languages[c.ReferenceId] = CandidateLanguage.Resolve(c, stateLanguages);
+            }
+
             await _recipients.EnsureRecipientsAsync(
                 campaignId,
-                targets.Where(c => !string.IsNullOrWhiteSpace(c.MobileNumber)).Select(c => c.ReferenceId).ToList(),
+                withPhone.Select(c => c.ReferenceId).ToList(),
                 userId,
+                languages,
                 cancellationToken);
 
             var leads = new List<DialerLead>(targets.Count);

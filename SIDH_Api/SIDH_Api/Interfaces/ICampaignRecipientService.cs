@@ -25,9 +25,12 @@ namespace SIDH_Api.Interfaces
         /// <summary>
         /// The same for many people at once (a dialer push of thousands): one lookup of who already has a row, one insert
         /// for the rest, one audit entry with the count. Returns how many rows were created.
+        /// <paramref name="languages"/> (reference ID to language code) sets each person's language, new row or existing,
+        /// so their form opens in it.
         /// </summary>
         Task<int> EnsureRecipientsAsync(
-            int campaignId, IReadOnlyCollection<string> referenceIds, int userId, CancellationToken cancellationToken = default);
+            int campaignId, IReadOnlyCollection<string> referenceIds, int userId,
+            IReadOnlyDictionary<string, string>? languages = null, CancellationToken cancellationToken = default);
 
         /// <summary>Updates a recipient's delivery status / sent / delivered timestamps after a send.</summary>
         Task UpdateDeliveryAsync(

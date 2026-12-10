@@ -206,8 +206,8 @@ const string AngularCorsPolicy = "AllowAngularClient";
 // Cors__AllowedOrigins__0, __1 … as App Service settings.
 string[] allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
     ?? (builder.Environment.IsDevelopment()
-        ? new[] { "https://delightful-cliff-04b2e9b10.7.azurestaticapps.net", "http://localhost:4200" }
-        : new[] { "https://delightful-cliff-04b2e9b10.7.azurestaticapps.net" });
+        ? new[] { "https://www.nsdcpmkvy4.in", "http://localhost:4200" }
+        : new[] { "https://www.nsdcpmkvy4.in" });
 
 // Request headers the SPA actually sends. Configurable because a hardcoded list
 // fails one header at a time, at runtime, in the browser console — which is

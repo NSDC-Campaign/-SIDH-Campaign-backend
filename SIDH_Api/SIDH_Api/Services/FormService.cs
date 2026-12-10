@@ -175,13 +175,17 @@ namespace SIDH_Api.Services
                 return ServiceResult<FormMetadataResponse>.Fail("Invalid file path.", StatusCodes.Status400BadRequest);
             }
 
-            // --- Never overwrite an existing version.
-            if (System.IO.File.Exists(fullPath)
-                || await _db.Forms.AnyAsync(f => f.HtmlFile == safeName, cancellationToken))
+            // --- Never overwrite a version that a form uses. A file on disk with no form
+            // (left by a delete before files were removed with their form) is replaced.
+            if (await _db.Forms.AnyAsync(f => f.HtmlFile == safeName, cancellationToken))
             {
                 return ServiceResult<FormMetadataResponse>.Fail(
                     $"A form template named '{safeName}' already exists. Upload a new version (e.g. -v2).",
                     StatusCodes.Status409Conflict);
+            }
+            if (System.IO.File.Exists(fullPath))
+            {
+                _logger.LogInformation("Replacing unused form template file {File}.", safeName);
             }
 
             await System.IO.File.WriteAllTextAsync(fullPath, html, cancellationToken);
@@ -269,7 +273,13 @@ namespace SIDH_Api.Services
             _db.Forms.Remove(form);
             await _db.SaveChangesAsync(cancellationToken);
 
-            // The physical HTML file is retained on disk for versioning/audit history.
+            // Remove the HTML file too, so the same file name can be uploaded again.
+            // No campaign uses this form (checked above), so no link can need the file.
+            if (!await _db.Forms.AnyAsync(f => f.HtmlFile == form.HtmlFile, cancellationToken))
+            {
+                DeleteTemplateFile(form.HtmlFile);
+            }
+
             await _audit.LogAsync(userId, "DeleteForm", nameof(Form), formId.ToString(), cancellationToken);
             return ServiceResult<string>.Ok("Form deleted.", "Form deleted.");
         }
@@ -671,6 +681,33 @@ namespace SIDH_Api.Services
             if (!string.IsNullOrWhiteSpace(value))
             {
                 map[key] = value.Trim();
+            }
+        }
+
+        /// <summary>
+        /// Deletes a template file from the forms folder. Ignores names that leave the folder.
+        /// A failure is logged and does not fail the form delete.
+        /// </summary>
+        private void DeleteTemplateFile(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return;
+            }
+
+            try
+            {
+                string formsDir = GetFormsDirectory();
+                string fullPath = Path.GetFullPath(Path.Combine(formsDir, fileName));
+                if (fullPath.StartsWith(formsDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                    && System.IO.File.Exists(fullPath))
+                {
+                    System.IO.File.Delete(fullPath);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not delete form template file {File}.", fileName);
             }
         }
 
