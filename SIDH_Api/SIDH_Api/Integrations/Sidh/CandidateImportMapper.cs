@@ -55,11 +55,7 @@ namespace SIDH_Api.Integrations.Sidh
         public static IReadOnlyList<SidhCandidate> Map(
             IReadOnlyList<CandidateImport> rows, IReadOnlyDictionary<string, int> stateIdByName, CandidateImportStats stats)
         {
-            var states = new Dictionary<string, (string Name, int Id)>(StringComparer.Ordinal);
-            foreach (KeyValuePair<string, int> s in stateIdByName)
-            {
-                states[Key(s.Key)] = (s.Key, s.Value);
-            }
+            Dictionary<string, (string Name, int Id)> states = StateIndex(stateIdByName);
 
             // Last row wins for a candidate_id loaded twice; the order of first appearance is kept.
             var byId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -86,13 +82,7 @@ namespace SIDH_Api.Integrations.Sidh
                 int? stateId = null;
                 if (rawState is not null)
                 {
-                    string key = Key(rawState);
-                    if (StateAliases.TryGetValue(key, out string? alias))
-                    {
-                        key = alias;
-                    }
-
-                    if (states.TryGetValue(key, out (string Name, int Id) match))
+                    if (MatchState(states, rawState) is (string Name, int Id) match)
                     {
                         stateName = match.Name;
                         stateId = match.Id;
@@ -149,6 +139,38 @@ namespace SIDH_Api.Integrations.Sidh
 
             stats.Kept = result.Count;
             return result;
+        }
+
+        /// <summary>The active States list (name to id) keyed by <see cref="Key"/>, for <see cref="MatchState"/>.</summary>
+        public static Dictionary<string, (string Name, int Id)> StateIndex(IReadOnlyDictionary<string, int> stateIdByName)
+        {
+            var states = new Dictionary<string, (string Name, int Id)>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, int> s in stateIdByName)
+            {
+                states[Key(s.Key)] = (s.Key, s.Value);
+            }
+
+            return states;
+        }
+
+        /// <summary>
+        /// The state a name refers to, ignoring case, spaces, punctuation and "&amp;" for "and", and accepting old
+        /// spellings (Orissa, Pondicherry...). Null when no active state matches.
+        /// </summary>
+        public static (string Name, int Id)? MatchState(IReadOnlyDictionary<string, (string Name, int Id)> index, string? rawState)
+        {
+            if (Clean(rawState) is not string raw)
+            {
+                return null;
+            }
+
+            string key = Key(raw);
+            if (StateAliases.TryGetValue(key, out string? alias))
+            {
+                key = alias;
+            }
+
+            return index.TryGetValue(key, out (string Name, int Id) match) ? match : null;
         }
 
         /// <summary>Trimmed text with inner runs of spaces made single; null when empty.</summary>

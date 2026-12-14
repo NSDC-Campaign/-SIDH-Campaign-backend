@@ -9,14 +9,21 @@ namespace SIDH_Api.Integrations.Sidh
         /// <summary>The value of <see cref="Source"/> that reads candidates from dbo.CandidateImport.</summary>
         public const string DatabaseSource = "Database";
 
+        /// <summary>The value of <see cref="Source"/> that reads candidates from dbo.NsdcCandidates (the NSDC API sync).</summary>
+        public const string NsdcSource = "Nsdc";
+
         /// <summary>
         /// Where candidates come from: "Api" (default) reads the SIDH REST API at BaseUrl; "Database" reads
-        /// dbo.CandidateImport, a client file loaded into the database (Scripts/2026-12-08_CandidateImport.sql).
+        /// dbo.CandidateImport, a client file loaded into the database (Scripts/2026-12-08_CandidateImport.sql);
+        /// "Nsdc" reads dbo.NsdcCandidates, filled from the NSDC API by the quarterly sync (Scripts/2026-12-11_NsdcCandidates.sql).
         /// </summary>
         public string Source { get; set; } = "Api";
 
         /// <summary>True when <see cref="Source"/> is "Database" (any case).</summary>
         public bool UsesDatabase => string.Equals(Source?.Trim(), DatabaseSource, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>True when <see cref="Source"/> is "Nsdc" (any case).</summary>
+        public bool UsesNsdc => string.Equals(Source?.Trim(), NsdcSource, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>Base URL of the SIDH REST API. When empty (and Source is not "Database"), the dev stub service is used.</summary>
         public string? BaseUrl { get; set; }

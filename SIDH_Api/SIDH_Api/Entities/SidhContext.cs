@@ -61,6 +61,12 @@ public partial class SidhContext : DbContext
 
     public virtual DbSet<CandidateImport> CandidateImports { get; set; }
 
+    public virtual DbSet<NsdcCandidate> NsdcCandidates { get; set; }
+
+    public virtual DbSet<NsdcSyncRun> NsdcSyncRuns { get; set; }
+
+    public virtual DbSet<NsdcSyncPart> NsdcSyncParts { get; set; }
+
     public virtual DbSet<CampaignRun> CampaignRuns { get; set; }
 
     public virtual DbSet<SmsTemplateMaster> SmsTemplateMasters { get; set; }
@@ -316,6 +322,48 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.Phone).HasColumnName("phone");
             entity.Property(e => e.PreferredLanguage).HasColumnName("preferred_language");
             entity.Property(e => e.ImportedAt).HasDefaultValueSql("(sysutcdatetime())");
+        });
+
+        modelBuilder.Entity<NsdcCandidate>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.ToTable("NsdcCandidates");
+            entity.HasIndex(e => new { e.CandidateId, e.BatchId, e.Scheme }).IsUnique();
+            entity.Property(e => e.Scheme).HasMaxLength(10);
+            entity.Property(e => e.CandidateId).HasMaxLength(100);
+            entity.Property(e => e.BatchId).HasMaxLength(100);
+            entity.Property(e => e.CanStateId).HasMaxLength(50);
+            entity.Property(e => e.Gender).HasMaxLength(50);
+            entity.Property(e => e.FirstCertifiedDate).HasMaxLength(50);
+            entity.Property(e => e.BatchStartDate).HasMaxLength(50);
+            entity.Property(e => e.BatchEndDate).HasMaxLength(50);
+            entity.Property(e => e.Fingerprint).HasMaxLength(32);
+        });
+
+        modelBuilder.Entity<NsdcSyncRun>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.ToTable("NsdcSyncRuns");
+            entity.Property(e => e.Status).HasMaxLength(20);
+            entity.Property(e => e.Trigger).HasMaxLength(20);
+            entity.Property(e => e.Schemes).HasMaxLength(50);
+            entity.Property(e => e.Error).HasMaxLength(2000);
+            entity.Property(e => e.States).HasMaxLength(4000);
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
+            // At most one queued and one running sync, even with more than one API server.
+            entity.HasIndex(e => e.Status, "UX_NsdcSyncRuns_OneOpen")
+                .IsUnique()
+                .HasFilter("[Status] IN (N'Queued', N'Running')");
+        });
+
+        modelBuilder.Entity<NsdcSyncPart>(entity =>
+        {
+            entity.HasKey(e => new { e.RunId, e.Scheme, e.State });
+            entity.ToTable("NsdcSyncParts");
+            entity.Property(e => e.Scheme).HasMaxLength(10);
+            entity.Property(e => e.State).HasMaxLength(100);
+            entity.Property(e => e.Status).HasMaxLength(20);
+            entity.Property(e => e.Error).HasMaxLength(1000);
         });
 
         modelBuilder.Entity<State>(entity =>

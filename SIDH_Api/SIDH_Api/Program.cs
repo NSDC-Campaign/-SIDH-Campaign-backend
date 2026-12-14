@@ -10,6 +10,7 @@ using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Integrations.Email;
 using SIDH_Api.Integrations.Dialer;
+using SIDH_Api.Integrations.Nsdc;
 using SIDH_Api.Integrations.Smartflo;
 using SIDH_Api.Integrations.Sidh;
 using SIDH_Api.Interfaces;
@@ -89,7 +90,15 @@ builder.Services.Configure<FormStorageSettings>(builder.Configuration.GetSection
 // used. Sidh__Source=Database reads a client file loaded into dbo.CandidateImport instead.
 builder.Services.Configure<SidhSettings>(builder.Configuration.GetSection("Sidh"));
 var sidhSettings = builder.Configuration.GetSection("Sidh").Get<SidhSettings>();
-if (sidhSettings is { UsesDatabase: true })
+if (sidhSettings is { UsesNsdc: true })
+{
+    // Sidh__Source=Nsdc: candidates from dbo.NsdcCandidates, filled by the quarterly NSDC sync (below). The list is held
+    // in memory (NsdcCandidateStore) and read again only after a sync has finished.
+    builder.Services.AddSingleton<NsdcCandidateStore>();
+    builder.Services.AddScoped<ISidhCandidateService, NsdcCandidateService>();
+    builder.Services.AddHostedService<SidhCandidateRefresher>();
+}
+else if (sidhSettings is { UsesDatabase: true })
 {
     // Sidh__Source=Database: candidates from dbo.CandidateImport, a client file loaded into the database, until the
     // SIDH API is ready. The refresher keeps the held copy warm the same way.
@@ -116,6 +125,20 @@ else
     // Keeps the candidate list warm (read at start-up and before it runs out), so nobody waits for the full read.
     builder.Services.AddHostedService<SidhCandidateRefresher>();
 }
+
+// NSDC PMKVY Certified Candidates API: a quarterly sync (and "Sync now") copies every record into dbo.NsdcCandidates,
+// with names and phone numbers encrypted under Candidates__EncryptionKey. The URL and keys are App Service settings
+// (NsdcApi__Url, NsdcApi__SecretKey, NsdcApi__AesKey). The worker idles until they are set and the tables exist.
+builder.Services.Configure<NsdcApiSettings>(builder.Configuration.GetSection("NsdcApi"));
+builder.Services.Configure<CandidateDataSettings>(builder.Configuration.GetSection("Candidates"));
+builder.Services.AddSingleton<ICandidateDataProtector, CandidateDataProtector>();
+builder.Services.AddHttpClient<INsdcApiClient, NsdcApiClient>(client =>
+{
+    // Each call has its own time limit (NsdcApi:TimeoutSeconds); this is only the outer bound.
+    client.Timeout = TimeSpan.FromMinutes(10);
+});
+builder.Services.AddScoped<INsdcSyncService, NsdcSyncService>();
+builder.Services.AddHostedService<NsdcSyncWorker>();
 
 // Agent-assisted campaigns: candidate data (phone plus personalized form links) is pushed to the outbound dialer.
 builder.Services.AddScoped<IDialerPushService, DialerPushService>();

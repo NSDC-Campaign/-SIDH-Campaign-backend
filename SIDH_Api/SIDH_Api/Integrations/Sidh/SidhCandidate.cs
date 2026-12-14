@@ -1,9 +1,10 @@
 namespace SIDH_Api.Integrations.Sidh
 {
     /// <summary>
-    /// Transient candidate details resolved from SIDH at the moment of sending.
-    /// Used in-memory only and NEVER persisted — the platform does not own
-    /// candidate data (name and phone are never written to the database).
+    /// Candidate details resolved at the moment of sending, held in memory only.
+    /// This object is never written to the database. The NSDC sync (Sidh:Source = "Nsdc") is
+    /// the one place candidate data is stored: dbo.NsdcCandidates, with the name and
+    /// phone number encrypted (CandidateDataProtector), decrypted only into this object.
     ///
     /// The fields below the contact block are the candidate data set the Client
     /// undertakes to supply (agreement clause 7.2). Every one is optional: SIDH may

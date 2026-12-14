@@ -212,6 +212,8 @@ namespace SIDH_Api.Helpers
                 ["Sms"] = (AccessPolicies.Reporting, AccessPolicies.Messaging),
                 ["WhatsApp"] = (AccessPolicies.Reporting, AccessPolicies.Messaging),
                 ["Sidh"] = (AccessPolicies.CandidateDirectory, AccessPolicies.CandidateDirectory),
+                // The NSDC candidate sync: its status is counts only (reporting); starting a sync needs candidate access.
+                ["NsdcSync"] = (AccessPolicies.Reporting, AccessPolicies.CandidateDirectory),
                 // The do-not-contact list: seeing it needs reporting access, changing it needs campaign access.
                 ["Suppressions"] = (AccessPolicies.Reporting, AccessPolicies.CampaignOperations),
                 // Numbers to fix (wrong-number flags): the same split as the do-not-contact list.

@@ -1,0 +1,600 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using SIDH_Api.Entities;
+using SIDH_Api.Helpers;
+using SIDH_Api.Integrations.Nsdc;
+using SIDH_Api.Integrations.Sidh;
+using SIDH_Api.Services;
+using Xunit;
+
+namespace SIDH_Api.Tests
+{
+    /// <summary>Test data for the NSDC API: a fake key and an encrypted response built the way NSDC builds it.</summary>
+    internal static class NsdcFakes
+    {
+        public const string AesKey = "0123456789abcdef0123456789ABCDEF"; // 32 characters, test only
+
+        /// <summary>A 200 response body: the payload encrypted with AES-256-CBC, hex encoded, with a fresh IV.</summary>
+        public static string Response(object payload, string key = AesKey)
+        {
+            byte[] iv = RandomNumberGenerator.GetBytes(16);
+            using Aes aes = Aes.Create();
+            aes.Key = Encoding.UTF8.GetBytes(key);
+            byte[] cipher = aes.EncryptCbc(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload)), iv, PaddingMode.PKCS7);
+            return JsonSerializer.Serialize(new
+            {
+                success = true,
+                statusCode = 200,
+                message = "ok",
+                encryptedData = Convert.ToHexString(cipher).ToLowerInvariant(),
+                iv = Convert.ToHexString(iv).ToLowerInvariant(),
+            });
+        }
+
+        public static object Page(int page, int totalRecords, int totalPages, params object[] records) => new
+        {
+            data = records,
+            pagination = new { page, pageSize = 500, totalRecords, totalPages },
+        };
+    }
+
+    public class NsdcApiClientTests
+    {
+        [Fact]
+        public void A_response_is_decrypted_and_read()
+        {
+            string body = NsdcFakes.Response(NsdcFakes.Page(2, 1234, 3,
+                new { candidateId = "CAN1", batchId = "B1", candidateName = "Test One", phone = 9876543210L, canState = "Punjab", canStateId = 3, firstCertifiedDate = "2025-11-14" },
+                new { CANDIDATEID = "CAN2", batchId = (string?)null, phone = "" }));
+
+            NsdcPage page = NsdcApiClient.ParseResponse(body, NsdcFakes.AesKey, "SP", 2);
+
+            Assert.Equal(2, page.Page);
+            Assert.Equal(1234, page.TotalRecords);
+            Assert.Equal(3, page.TotalPages);
+            Assert.Equal(2, page.Records.Count);
+            NsdcRecord first = page.Records[0];
+            Assert.Equal("CAN1", first.CandidateId);
+            Assert.Equal("9876543210", first.Phone);      // a number keeps its digits
+            Assert.Equal("3", first.CanStateId);
+            Assert.Equal("Test One", first.CandidateName);
+            Assert.Equal("CAN2", page.Records[1].CandidateId); // names are matched ignoring case
+            Assert.Null(page.Records[1].BatchId);
+            Assert.Null(page.Records[1].Phone);           // empty text is null
+        }
+
+        [Fact]
+        public void A_wrong_key_stops_the_sync_rather_than_retrying()
+        {
+            string body = NsdcFakes.Response(NsdcFakes.Page(1, 0, 0));
+
+            var ex = Assert.Throws<NsdcApiException>(() =>
+                NsdcApiClient.ParseResponse(body, "ffffffffffffffffffffffffffffffff", "SP", 1));
+
+            Assert.False(ex.Retryable);
+            Assert.Contains("AesKey", ex.Message);
+        }
+
+        [Fact]
+        public void A_key_that_is_not_32_characters_is_refused()
+        {
+            var ex = Assert.Throws<NsdcApiException>(() => NsdcApiClient.Decrypt("00", "00", "short"));
+            Assert.False(ex.Retryable);
+        }
+
+        [Fact]
+        public void A_refusal_in_a_200_response_is_not_retried()
+        {
+            var ex = Assert.Throws<NsdcApiException>(() =>
+                NsdcApiClient.ParseResponse("{\"success\":false,\"message\":\"Invalid scheme\"}", NsdcFakes.AesKey, "XX", 1));
+
+            Assert.False(ex.Retryable);
+            Assert.Contains("Invalid scheme", ex.Message);
+        }
+
+        private static NsdcApiClient Client(FakeHandler handler) => new(
+            new HttpClient(handler),
+            Substitute.For<IOptionsMonitor<NsdcApiSettings>>().Configure(new NsdcApiSettings
+            {
+                Url = "https://nsdc.test/api/v2/sidintegration/pmkvyCertifiedCandidates",
+                SecretKey = "test-secret",
+                AesKey = NsdcFakes.AesKey,
+            }));
+
+        [Fact]
+        public async Task A_call_sends_the_secret_header_and_the_paging_body()
+        {
+            var handler = new FakeHandler(HttpStatusCode.OK, NsdcFakes.Response(NsdcFakes.Page(4, 10, 5)));
+
+            NsdcPage page = await Client(handler).FetchPageAsync("STT", null, 4, TestContext.Current.CancellationToken);
+
+            Assert.Equal(4, page.Page);
+            Assert.Equal(HttpMethod.Post, handler.Method);
+            Assert.Equal("test-secret", handler.SecretHeader);
+            using JsonDocument sent = JsonDocument.Parse(handler.Body!);
+            Assert.Equal("STT", sent.RootElement.GetProperty("scheme").GetString());
+            Assert.Equal(4, sent.RootElement.GetProperty("page").GetInt32());
+            Assert.Equal(500, sent.RootElement.GetProperty("pageSize").GetInt32());
+            Assert.False(sent.RootElement.TryGetProperty("state", out _));    // every state
+            Assert.False(sent.RootElement.TryGetProperty("fromDate", out _)); // no date filter: always the full list
+        }
+
+        [Fact]
+        public async Task A_state_sync_sends_one_state_as_the_filter()
+        {
+            var handler = new FakeHandler(HttpStatusCode.OK, NsdcFakes.Response(NsdcFakes.Page(1, 10, 1)));
+
+            await Client(handler).FetchPageAsync("SP", " UTTARAKHAND ", 1, TestContext.Current.CancellationToken);
+
+            using JsonDocument sent = JsonDocument.Parse(handler.Body!);
+            Assert.Equal("UTTARAKHAND", sent.RootElement.GetProperty("state").GetString());
+            Assert.Equal("SP", sent.RootElement.GetProperty("scheme").GetString());
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.InternalServerError, true)]
+        [InlineData(HttpStatusCode.BadGateway, true)]
+        [InlineData(HttpStatusCode.Forbidden, false)]
+        [InlineData(HttpStatusCode.BadRequest, false)]
+        public async Task Server_errors_are_retried_and_refusals_are_not(HttpStatusCode code, bool retryable)
+        {
+            var handler = new FakeHandler(code, "{\"success\":false,\"message\":\"Something\"}");
+
+            var ex = await Assert.ThrowsAsync<NsdcApiException>(() =>
+                Client(handler).FetchPageAsync("SP", null, 1, TestContext.Current.CancellationToken));
+
+            Assert.Equal(retryable, ex.Retryable);
+            Assert.Contains(((int)code).ToString(), ex.Message);
+            Assert.DoesNotContain("test-secret", ex.Message);
+        }
+
+        [Fact]
+        public async Task Missing_settings_are_named_without_calling()
+        {
+            var handler = new FakeHandler(HttpStatusCode.OK, "{}");
+            var client = new NsdcApiClient(new HttpClient(handler),
+                Substitute.For<IOptionsMonitor<NsdcApiSettings>>().Configure(new NsdcApiSettings { Url = "https://x.test" }));
+
+            var ex = await Assert.ThrowsAsync<NsdcApiException>(() => client.FetchPageAsync("SP", null, 1, TestContext.Current.CancellationToken));
+
+            Assert.Contains("NsdcApi__SecretKey", ex.Message);
+            Assert.Contains("NsdcApi__AesKey", ex.Message);
+            Assert.Null(handler.Method);
+        }
+
+        internal sealed class FakeHandler : HttpMessageHandler
+        {
+            private readonly HttpStatusCode _code;
+            private readonly string _response;
+
+            public FakeHandler(HttpStatusCode code, string response)
+            {
+                _code = code;
+                _response = response;
+            }
+
+            public HttpMethod? Method { get; private set; }
+            public string? SecretHeader { get; private set; }
+            public string? Body { get; private set; }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Method = request.Method;
+                SecretHeader = request.Headers.TryGetValues("x-secret-key", out var values) ? values.Single() : null;
+                Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+                return new HttpResponseMessage(_code) { Content = new StringContent(_response, Encoding.UTF8, "application/json") };
+            }
+        }
+    }
+
+    internal static class OptionsMonitorExtensions
+    {
+        public static IOptionsMonitor<T> Configure<T>(this IOptionsMonitor<T> monitor, T value)
+        {
+            monitor.CurrentValue.Returns(value);
+            return monitor;
+        }
+    }
+
+    public class CandidateDataProtectorTests
+    {
+        private static string NewKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+
+        internal static CandidateDataProtector Create(string? key, string environment = "Production")
+        {
+            IHostEnvironment env = Substitute.For<IHostEnvironment>();
+            env.EnvironmentName.Returns(environment);
+            return new CandidateDataProtector(
+                Options.Create(new CandidateDataSettings { EncryptionKey = key }),
+                Options.Create(new JwtSettings { Key = "unit-test-signing-key-0123456789abcdef" }),
+                env);
+        }
+
+        [Fact]
+        public void A_name_round_trips_and_is_not_readable_in_storage()
+        {
+            CandidateDataProtector protector = Create(NewKey());
+
+            string stored = protector.Protect("राम कुमार")!;
+
+            Assert.StartsWith("enc1.", stored);
+            Assert.DoesNotContain("राम", stored);
+            Assert.Equal("राम कुमार", protector.Reveal(stored));
+            Assert.NotEqual(stored, protector.Protect("राम कुमार")); // a fresh nonce each time
+        }
+
+        [Fact]
+        public void Another_key_cannot_read_it()
+        {
+            string stored = Create(NewKey()).Protect("9876543210")!;
+
+            Assert.Null(Create(NewKey()).Reveal(stored));
+        }
+
+        [Fact]
+        public void Empty_values_stay_empty()
+        {
+            CandidateDataProtector protector = Create(NewKey());
+
+            Assert.Null(protector.Protect(null));
+            Assert.Null(protector.Protect(""));
+            Assert.Null(protector.Reveal(null));
+            Assert.Null(protector.Reveal("not encrypted"));
+        }
+
+        [Fact]
+        public void Without_a_key_outside_development_nothing_is_encrypted()
+        {
+            CandidateDataProtector protector = Create(null);
+
+            Assert.False(protector.IsConfigured);
+            Assert.Throws<InvalidOperationException>(() => protector.Protect("x"));
+            Assert.True(Create(null, "Development").IsConfigured);
+        }
+
+        [Fact]
+        public void A_key_of_the_wrong_length_is_refused()
+        {
+            Assert.Throws<InvalidOperationException>(() => Create(Convert.ToBase64String(new byte[16])));
+        }
+
+        [Fact]
+        public void The_fingerprint_is_stable_keyed_and_sees_every_change()
+        {
+            string key = NewKey();
+            CandidateDataProtector protector = Create(key);
+            string?[] values = { "A", null, "9876543210" };
+
+            Assert.Equal(protector.Fingerprint(values), Create(key).Fingerprint(values));
+            Assert.NotEqual(protector.Fingerprint(values), Create(NewKey()).Fingerprint(values));
+            Assert.NotEqual(protector.Fingerprint(values), protector.Fingerprint(new[] { "A", null, "9876543211" }));
+            Assert.NotEqual(protector.Fingerprint(new[] { "ab", "c" }), protector.Fingerprint(new[] { "a", "bc" }));
+            Assert.NotEqual(protector.Fingerprint(new string?[] { null }), protector.Fingerprint(new[] { "" }));
+            Assert.Equal(32, protector.Fingerprint(values).Length);
+        }
+    }
+
+    public class NsdcSyncScheduleTests
+    {
+        private static readonly TimeOnly TwoAm = new(2, 0);
+        private static readonly int[] Quarterly = { 1, 4, 7, 10 };
+
+        // 02:00 IST on 1 January 2027 is 20:30 UTC on 31 December 2026.
+        private static readonly DateTime JanStart = new(2026, 12, 31, 20, 30, 0, DateTimeKind.Utc);
+
+        private static NsdcSyncRun Run(string status, string trigger, DateTime finished) =>
+            new() { Status = status, Trigger = trigger, CreatedAt = finished.AddMinutes(-5), FinishedAt = finished };
+
+        private static bool Due(DateTime now, params NsdcSyncRun[] runs) =>
+            NsdcSyncSchedule.ShouldStart(now, NsdcSyncSchedule.LastStartUtc(now, Quarterly, 1, TwoAm), runs, 30, 6, 7);
+
+        [Fact]
+        public void The_quarterly_start_is_two_in_the_morning_india_time_on_the_first()
+        {
+            Assert.Equal(JanStart, NsdcSyncSchedule.StartUtc(2027, 1, 1, TwoAm));
+            Assert.Equal(new DateTime(2026, 9, 30, 20, 30, 0), NsdcSyncSchedule.LastStartUtc(new DateTime(2026, 12, 14, 6, 0, 0), Quarterly, 1, TwoAm));
+            Assert.Equal(JanStart, NsdcSyncSchedule.NextStartUtc(new DateTime(2026, 12, 14, 6, 0, 0), Quarterly, 1, TwoAm));
+            Assert.Equal(new DateTime(2026, 9, 30, 20, 30, 0), NsdcSyncSchedule.LastStartUtc(JanStart.AddMinutes(-1), Quarterly, 1, TwoAm));
+            Assert.Equal(JanStart, NsdcSyncSchedule.LastStartUtc(JanStart, Quarterly, 1, TwoAm));
+            Assert.Equal(new DateTime(2027, 3, 31, 20, 30, 0), NsdcSyncSchedule.NextStartUtc(JanStart, Quarterly, 1, TwoAm));
+        }
+
+        [Fact]
+        public void A_day_the_month_does_not_have_means_its_last_day()
+        {
+            Assert.Equal(new DateTime(2027, 2, 28, 0, 0, 0) + TwoAm.ToTimeSpan() - NsdcSyncSchedule.IstOffset,
+                NsdcSyncSchedule.NextStartUtc(JanStart, new[] { 2 }, 31, TwoAm));
+        }
+
+        [Fact]
+        public void Automatic_sync_is_off_until_turned_on_and_counts_only_dates_after_that()
+        {
+            // Off (no row, blank or unreadable value): no scheduled sync.
+            Assert.False(NsdcSyncSchedule.AutoSyncAllows(null, JanStart));
+            Assert.Null(NsdcSyncService.ParseAutoSyncSince(null));
+            Assert.Null(NsdcSyncService.ParseAutoSyncSince(""));
+            Assert.Null(NsdcSyncService.ParseAutoSyncSince("on"));
+
+            // Turned on before the scheduled date: that date counts.
+            DateTime? since = NsdcSyncService.ParseAutoSyncSince(JanStart.AddDays(-10).ToString("O"));
+            Assert.Equal(JanStart.AddDays(-10), since);
+            Assert.Equal(DateTimeKind.Utc, since!.Value.Kind);
+            Assert.True(NsdcSyncSchedule.AutoSyncAllows(since, JanStart));
+
+            // Turned on after the date has passed: no catch-up sync at once; the next date counts.
+            Assert.False(NsdcSyncSchedule.AutoSyncAllows(JanStart.AddHours(1), JanStart));
+        }
+
+        [Fact]
+        public void No_month_means_no_scheduled_sync()
+        {
+            Assert.Null(NsdcSyncSchedule.LastStartUtc(JanStart, Array.Empty<int>(), 1, TwoAm));
+            Assert.Null(NsdcSyncSchedule.NextStartUtc(JanStart, Array.Empty<int>(), 1, TwoAm));
+            Assert.False(NsdcSyncSchedule.ShouldStart(JanStart, null, Array.Empty<NsdcSyncRun>(), 30, 6, 7));
+        }
+
+        [Fact]
+        public void The_scheduled_run_starts_once_and_not_again_after_success()
+        {
+            Assert.False(Due(JanStart.AddMinutes(-1)));
+            Assert.True(Due(JanStart.AddMinutes(1)));
+            Assert.False(Due(JanStart.AddDays(20), Run(NsdcSyncStatus.Succeeded, NsdcSyncTrigger.Schedule, JanStart.AddHours(2))));
+        }
+
+        [Fact]
+        public void A_manual_success_after_the_date_also_counts()
+        {
+            Assert.False(Due(JanStart.AddHours(3), Run(NsdcSyncStatus.Succeeded, NsdcSyncTrigger.Manual, JanStart.AddHours(1))));
+        }
+
+        [Fact]
+        public void A_missed_date_is_caught_up_within_seven_days_only()
+        {
+            Assert.True(Due(JanStart.AddDays(6)));
+            Assert.False(Due(JanStart.AddDays(8)));   // e.g. the app was first deployed long after the date
+        }
+
+        [Fact]
+        public void A_failure_is_retried_after_the_wait_up_to_the_limit()
+        {
+            NsdcSyncRun failed = Run(NsdcSyncStatus.Failed, NsdcSyncTrigger.Schedule, JanStart.AddHours(1));
+            Assert.False(Due(JanStart.AddHours(1).AddMinutes(29), failed));
+            Assert.True(Due(JanStart.AddHours(1).AddMinutes(30), failed));
+
+            NsdcSyncRun[] six = Enumerable.Range(1, 6)
+                .Select(i => Run(NsdcSyncStatus.Failed, NsdcSyncTrigger.Schedule, JanStart.AddHours(i)))
+                .ToArray();
+            Assert.False(Due(JanStart.AddDays(1), six));
+        }
+
+        [Fact]
+        public void The_schedule_reads_in_words()
+        {
+            Assert.Equal("1 Jan, Apr, Jul, Oct at 02:00", new NsdcApiSettings().ScheduleText());
+        }
+
+        private static NsdcSyncRun Stopped(string status = NsdcSyncStatus.Failed, double hoursAgo = 1) => new()
+        {
+            Id = 7, Status = status, Schemes = "SP", FinishedAt = JanStart.AddHours(-hoursAgo),
+        };
+
+        private static NsdcSyncPart PartOf7(string state, string status, int? nextPage) => new()
+        {
+            RunId = 7, Scheme = "SP", State = state, Status = status, CycleRunId = 5,
+            PassStartedAt = JanStart.AddDays(-1), NextPage = nextPage, TotalReported = 900,
+            StartedAt = JanStart.AddDays(-1), FinishedAt = JanStart.AddHours(-2),
+        };
+
+        [Fact]
+        public void A_full_sync_has_one_part_per_scheme_from_page_one()
+        {
+            List<NsdcSyncPart> parts = NsdcSyncService.PlanParts(
+                9, new[] { "SP", "STT" }, Array.Empty<string>(), null, Array.Empty<NsdcSyncPart>(), new NsdcApiSettings(), JanStart);
+
+            Assert.Equal(new[] { "SP", "STT" }, parts.Select(p => p.Scheme));
+            Assert.All(parts, p =>
+            {
+                Assert.Equal("", p.State);
+                Assert.Equal(NsdcSyncStatus.Pending, p.Status);
+                Assert.Equal(1, p.NextPage);
+                Assert.Equal(9, p.CycleRunId);
+                Assert.Equal(JanStart, p.PassStartedAt);
+            });
+        }
+
+        [Fact]
+        public void A_state_sync_has_one_part_per_scheme_and_state()
+        {
+            List<NsdcSyncPart> parts = NsdcSyncService.PlanParts(
+                9, new[] { "SP", "STT" }, new[] { "BIHAR", "PUNJAB" }, null, Array.Empty<NsdcSyncPart>(), new NsdcApiSettings(), JanStart);
+
+            Assert.Equal(
+                new[] { "SP BIHAR", "SP PUNJAB", "STT BIHAR", "STT PUNJAB" },
+                parts.Select(p => $"{p.Scheme} {p.State}"));
+        }
+
+        [Fact]
+        public void A_stopped_sync_carries_over_finished_parts_and_continues_the_others()
+        {
+            var before = new[]
+            {
+                PartOf7("BIHAR", NsdcSyncStatus.Succeeded, null),
+                PartOf7("PUNJAB", NsdcSyncStatus.Failed, 41),
+                PartOf7("GOA", NsdcSyncStatus.Running, 3), // the app restarted during it
+            };
+
+            List<NsdcSyncPart> parts = NsdcSyncService.PlanParts(
+                9, new[] { "SP" }, new[] { "BIHAR", "GOA", "PUNJAB" }, Stopped(), before, new NsdcApiSettings(), JanStart);
+
+            NsdcSyncPart bihar = parts.Single(p => p.State == "BIHAR");
+            Assert.Equal(NsdcSyncStatus.Succeeded, bihar.Status); // not fetched again
+            Assert.Null(bihar.NextPage);
+            Assert.Equal(before[0].FinishedAt, bihar.FinishedAt);
+
+            NsdcSyncPart punjab = parts.Single(p => p.State == "PUNJAB");
+            Assert.Equal(NsdcSyncStatus.Pending, punjab.Status);
+            Assert.Equal(41, punjab.NextPage);
+            Assert.Equal(5, punjab.CycleRunId);                       // the same pass goes on
+            Assert.Equal(before[1].PassStartedAt, punjab.PassStartedAt);
+
+            Assert.Equal(3, parts.Single(p => p.State == "GOA").NextPage);
+        }
+
+        [Fact]
+        public void A_sync_starts_from_page_one_after_success_or_too_long_a_gap()
+        {
+            var before = new[] { PartOf7("", NsdcSyncStatus.Failed, 1201) };
+            foreach (NsdcSyncRun? previous in new[] { null, Stopped(NsdcSyncStatus.Succeeded), Stopped(hoursAgo: 73) })
+            {
+                NsdcSyncPart part = NsdcSyncService.PlanParts(
+                    9, new[] { "SP" }, Array.Empty<string>(), previous, before, new NsdcApiSettings(), JanStart).Single();
+                Assert.Equal(1, part.NextPage);
+                Assert.Equal(9, part.CycleRunId);
+            }
+        }
+
+        [Theory]
+        [InlineData("  uttarakhand ", "UTTARAKHAND")]
+        [InlineData("Jammu  &  Kashmir", "JAMMU & KASHMIR")]
+        [InlineData(null, "")]
+        public void States_are_sent_in_upper_case_with_tidy_spaces(string? given, string expected)
+        {
+            Assert.Equal(expected, NsdcSyncService.CleanState(given));
+        }
+
+        [Fact]
+        public void Spellings_of_one_state_match_and_a_run_stores_its_states_in_order()
+        {
+            Assert.Equal(NsdcSyncService.StateKey("Jammu & Kashmir"), NsdcSyncService.StateKey("JAMMU AND  KASHMIR"));
+            Assert.Equal("BIHAR|PUNJAB", NsdcSyncService.StatesText(new[] { "punjab", "Bihar", "PUNJAB ", " " }));
+            Assert.Null(NsdcSyncService.StatesText(new[] { " " }));
+            Assert.Equal(new[] { "BIHAR", "PUNJAB" }, NsdcSyncService.SplitStates("BIHAR|PUNJAB"));
+            Assert.Empty(NsdcSyncService.SplitStates(null));
+        }
+
+
+        [Theory]
+        [InlineData(73239, 73239, 0.95, true)]
+        [InlineData(70000, 73239, 0.95, true)]
+        [InlineData(60000, 73239, 0.95, false)]  // a short run never marks the rest as gone
+        [InlineData(0, 0, 0.95, false)]           // the API reported nothing: leave the table alone
+        [InlineData(100, 1000, 0.0, false)]        // the share cannot be set below one half
+        public void Records_are_marked_not_seen_only_after_a_full_run(int received, int total, double share, bool expected)
+        {
+            Assert.Equal(expected, NsdcSyncSchedule.MayMarkMissing(received, total, share));
+        }
+    }
+
+    public class NsdcCandidateMapperTests
+    {
+        private static readonly IReadOnlyDictionary<string, int> States =
+            new Dictionary<string, int> { ["Punjab"] = 3, ["Jammu and Kashmir"] = 1, ["Odisha"] = 21 };
+
+        private static NsdcCandidate Row(long id, string candidateId, string batch, string? certified = "2025-01-01",
+            bool missing = false, string? canState = "Punjab", string? tcState = null, string? name = "N", string? phone = "9876543210") => new()
+        {
+            Id = id,
+            Scheme = "SP",
+            CandidateId = candidateId,
+            BatchId = batch,
+            FirstCertifiedDate = certified,
+            IsMissing = missing,
+            CanState = canState,
+            TcState = tcState,
+            NameEncrypted = name is null ? null : "enc1." + name,
+            PhoneEncrypted = phone is null ? null : "enc1." + phone,
+            Fingerprint = new byte[32],
+        };
+
+        // Stands in for decryption: "enc1.X" reads as X; anything else cannot be read.
+        private static string? Reveal(string? stored) =>
+            stored is not null && stored.StartsWith("enc1.", StringComparison.Ordinal) && stored != "enc1.BROKEN" ? stored[5..] : null;
+
+        [Fact]
+        public void A_candidate_in_two_batches_is_contacted_once_using_the_latest_certificate()
+        {
+            var stats = new NsdcCandidateStats();
+            var result = NsdcCandidateMapper.Map(new[]
+            {
+                Row(1, "CAN1", "B1", "2024-05-01", name: "Old"),
+                Row(2, "CAN1", "B2", "2025-06-01", name: "New"),
+                Row(3, "CAN2", "B3"),
+            }, States, Reveal, includeMissing: true, stats);
+
+            Assert.Equal(2, result.Count);
+            Assert.Equal("New", result.Single(c => c.ReferenceId == "CAN1").FullName);
+            Assert.Equal(new DateOnly(2025, 6, 1), result.Single(c => c.ReferenceId == "CAN1").CertificationDate);
+            Assert.Equal(1, stats.OtherBatches);
+        }
+
+        [Fact]
+        public void Candidates_no_longer_returned_are_left_out_only_when_set()
+        {
+            NsdcCandidate[] rows = { Row(1, "CAN1", "B1", missing: true), Row(2, "CAN2", "B2") };
+
+            Assert.Equal(2, NsdcCandidateMapper.Map(rows, States, Reveal, true, new NsdcCandidateStats()).Count);
+
+            var stats = new NsdcCandidateStats();
+            Assert.Equal("CAN2", NsdcCandidateMapper.Map(rows, States, Reveal, false, stats).Single().ReferenceId);
+            Assert.Equal(1, stats.MissingLeftOut);
+        }
+
+        [Fact]
+        public void A_batch_still_returned_wins_over_one_that_is_not()
+        {
+            var result = NsdcCandidateMapper.Map(new[]
+            {
+                Row(1, "CAN1", "B1", "2025-06-01", missing: true, name: "Gone"),
+                Row(2, "CAN1", "B2", "2024-01-01", name: "Current"),
+            }, States, Reveal, true, new NsdcCandidateStats());
+
+            Assert.Equal("Current", result.Single().FullName);
+        }
+
+        [Fact]
+        public void The_state_is_matched_to_the_states_list_with_the_centre_state_as_fallback()
+        {
+            var stats = new NsdcCandidateStats();
+            var result = NsdcCandidateMapper.Map(new[]
+            {
+                Row(1, "A", "1", canState: "PUNJAB"),
+                Row(2, "B", "2", canState: "Jammu & Kashmir"),
+                Row(3, "C", "3", canState: null, tcState: "Orissa"),
+                Row(4, "D", "4", canState: "Atlantis"),
+            }, States, Reveal, true, stats);
+
+            Assert.Equal(3, result[0].StateId);
+            Assert.Equal("Punjab", result[0].State);
+            Assert.Equal(1, result[1].StateId);
+            Assert.Equal(21, result[2].StateId);
+            Assert.Null(result[3].StateId);
+            Assert.Equal(1, stats.UnmatchedStates["Atlantis"]);
+        }
+
+        [Fact]
+        public void Phones_are_cleaned_and_unreadable_values_are_counted()
+        {
+            var stats = new NsdcCandidateStats();
+            var result = NsdcCandidateMapper.Map(new[]
+            {
+                Row(1, "A", "1", phone: "919876543210"),
+                Row(2, "B", "2", phone: "12345"),
+                Row(3, "C", "3", phone: "BROKEN"),
+                Row(4, "D", "4", phone: null),
+            }, States, Reveal, true, stats);
+
+            Assert.Equal("+919876543210", result[0].MobileNumber);
+            Assert.Null(result[1].MobileNumber);
+            Assert.Null(result[2].MobileNumber);
+            Assert.Null(result[3].MobileNumber);
+            Assert.Equal(1, stats.BadPhone);
+            Assert.Equal(1, stats.Unreadable);
+            Assert.All(result, c => Assert.Null(c.LanguagePreference)); // NSDC holds none: the state's language is used
+        }
+    }
+}
