@@ -14,7 +14,8 @@ namespace SIDH_Api.Services
         int CampaignId,
         IReadOnlyDictionary<string, string> TemplateLanguages,
         IReadOnlyDictionary<string, string?> StateLanguages,
-        string BaseUrl);
+        string BaseUrl,
+        string? ShortLinkBase = null);
 
     public enum SmsSendOutcomeKind
     {
@@ -86,7 +87,8 @@ namespace SIDH_Api.Services
             }
 
             IReadOnlyDictionary<string, string?> stateLanguages = await _states.GetStateLanguageMapAsync(cancellationToken);
-            return new SmsSendPlan(campaign.CampaignId, languages, stateLanguages, (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/'));
+            return new SmsSendPlan(
+                campaign.CampaignId, languages, stateLanguages, (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/'), _app.ShortLinkBase);
         }
 
         public async Task<SmsSendOutcome> SendAsync(
@@ -116,7 +118,7 @@ namespace SIDH_Api.Services
             RecipientHandle handle = await _recipients.EnsureRecipientAsync(
                 plan.CampaignId, candidate.ReferenceId, userId, actualLanguage, cancellationToken);
 
-            Dictionary<string, string?> variables = TemplateVariables.ForCandidate(candidate, plan.BaseUrl, handle.Token);
+            Dictionary<string, string?> variables = TemplateVariables.ForCandidate(candidate, plan.BaseUrl, handle.Token, plan.ShortLinkBase);
             string message = _renderer.Render(content, variables);
 
             ServiceResult<SmsLogResponse> send = await _sms.SendAsync(

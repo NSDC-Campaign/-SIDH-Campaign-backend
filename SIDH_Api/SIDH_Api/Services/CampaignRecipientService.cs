@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Campaigns;
@@ -53,8 +54,8 @@ namespace SIDH_Api.Services
                 }
             }
 
-            string token = SecureTokenGenerator.Generate();
-            reference ??= $"CR-{token[..12]}";
+            string token = ShortLinkCode.New();
+            reference ??= $"CR-{token}";
 
             var recipient = new CampaignRecipient
             {
@@ -68,7 +69,7 @@ namespace SIDH_Api.Services
 
             // Persist BEFORE the message is sent, so the recipient always precedes the send.
             _db.CampaignRecipients.Add(recipient);
-            await _db.SaveChangesAsync(cancellationToken);
+            await SaveWithFreshCodesAsync(new[] { recipient }, cancellationToken);
 
             await _audit.LogAsync(userId, "CreateCampaignRecipient", nameof(CampaignRecipient),
                 recipient.CampaignRecipientId.ToString(), cancellationToken);
@@ -107,7 +108,7 @@ namespace SIDH_Api.Services
                 {
                     CampaignId = campaignId,
                     ReferenceId = r,
-                    Token = SecureTokenGenerator.Generate(),
+                    Token = ShortLinkCode.New(),
                     Language = LanguageOf(languages, r),
                     DeliveryStatus = "Pending",
                     FormSubmitted = false,
@@ -141,7 +142,7 @@ namespace SIDH_Api.Services
             // Persist BEFORE anything is sent, as for a single recipient. The rows are not kept in the context afterwards,
             // so a push of thousands does not slow every later save down.
             _db.CampaignRecipients.AddRange(created);
-            await _db.SaveChangesAsync(cancellationToken);
+            await SaveWithFreshCodesAsync(created, cancellationToken);
             foreach (CampaignRecipient row in created)
             {
                 _db.Entry(row).State = EntityState.Detached;
@@ -151,6 +152,53 @@ namespace SIDH_Api.Services
                 cancellationToken, $"{created.Count} recipient(s)");
 
             return created.Count;
+        }
+
+        /// <summary>
+        /// Saves new recipients. Codes are random, so two can (very rarely) come out the same; the unique index on
+        /// Token then refuses the save, and the new rows get fresh codes and are saved again. Nothing was written by
+        /// the refused save, so trying again is safe.
+        /// </summary>
+        private async Task SaveWithFreshCodesAsync(IReadOnlyCollection<CampaignRecipient> added, CancellationToken cancellationToken)
+        {
+            const int attempts = 5;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await _db.SaveChangesAsync(cancellationToken);
+                    return;
+                }
+                catch (DbUpdateException ex) when (attempt < attempts && IsCodeClash(ex))
+                {
+                    _logger.LogWarning("A new form-link code was already taken; trying again with fresh codes (attempt {Attempt}).", attempt);
+                    foreach (CampaignRecipient row in added)
+                    {
+                        string code = ShortLinkCode.New();
+                        if (row.ReferenceId == $"CR-{row.Token}")
+                        {
+                            row.ReferenceId = $"CR-{code}";
+                        }
+
+                        row.Token = code;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Whether a refused save was the unique index on Token (a code clash), not anything else.</summary>
+        internal static bool IsCodeClash(Exception ex)
+        {
+            for (Exception? e = ex; e is not null; e = e.InnerException)
+            {
+                if (e is SqlException sql && (sql.Number == 2601 || sql.Number == 2627)
+                    && sql.Message.Contains("IX_CampaignRecipients_Token", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static string? LanguageOf(IReadOnlyDictionary<string, string>? languages, string referenceId) =>
@@ -195,6 +243,8 @@ namespace SIDH_Api.Services
             {
                 return ServiceResult<CampaignRecipientResponse>.Fail("A token is required.", StatusCodes.Status400BadRequest);
             }
+
+            token = ShortLinkCode.Normalize(token.Trim());
 
             CampaignRecipient? recipient = await _db.CampaignRecipients
                 .FirstOrDefaultAsync(r => r.Token == token, cancellationToken);

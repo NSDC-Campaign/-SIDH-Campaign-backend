@@ -443,8 +443,9 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.Language).HasMaxLength(10);
             entity.Property(e => e.FormLinkCode).HasMaxLength(400);
 
-            // Fast lookups for the token (candidate form access) and recipient dedup.
-            entity.HasIndex(e => e.Token, "IX_CampaignRecipients_Token");
+            // Fast lookups for the token (candidate form access) and recipient dedup. The token index is unique: every
+            // form-link code belongs to exactly one recipient (Scripts/2026-12-15_ShortFormLinks.sql).
+            entity.HasIndex(e => e.Token, "IX_CampaignRecipients_Token").IsUnique();
             entity.HasIndex(e => new { e.CampaignId, e.ReferenceId }, "IX_CampaignRecipients_Campaign_Reference");
 
             entity.HasOne(d => d.Campaign).WithMany(p => p.CampaignRecipients)

@@ -706,7 +706,7 @@ namespace SIDH_Api.Services
                     .ExecuteUpdateAsync(s => s.SetProperty(r => r.Language, variant.Language), cancellationToken);
             }
 
-            Dictionary<string, string?> values = TemplateVariables.ForCandidate(candidate, _app.PublicBaseUrl, token);
+            Dictionary<string, string?> values = TemplateVariables.ForCandidate(candidate, _app.PublicBaseUrl, token, _app.ShortLinkBase);
             List<string> ordered = TemplateRenderer.VariablesInOrder(variant.TemplateContent)
                 .Select(name => values.TryGetValue(name, out string? v) ? v ?? string.Empty : string.Empty)
                 .ToList();

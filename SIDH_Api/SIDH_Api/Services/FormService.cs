@@ -99,6 +99,14 @@ namespace SIDH_Api.Services
                 ? _db.CampaignRecipients
                 : _db.CampaignRecipients.AsNoTracking();
 
+            // A short code (nsdcpmkvy4.in/f/k7m2xq9bh4tw) is only looked up. Phones sometimes change the letter case, so it
+            // is read in lower case, as stored.
+            if (ShortLinkCode.IsShortCode(tokenOrEncoded))
+            {
+                string code = ShortLinkCode.Normalize(tokenOrEncoded);
+                return (await query.FirstOrDefaultAsync(r => r.Token == code, cancellationToken), null, null);
+            }
+
             if (_links.TryUnprotect(
                     tokenOrEncoded, out int campaignId, out string referenceId, out string? channel, out bool linkIsAgent))
             {
