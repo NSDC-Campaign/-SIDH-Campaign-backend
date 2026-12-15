@@ -203,6 +203,10 @@ namespace SIDH_Api.Services
                 languages,
                 cancellationToken);
 
+            // Each person's 12-character short code (the same one their SMS link uses), for the candidate link.
+            Dictionary<string, string> shortCodes = await ShortCodesAsync(
+                campaignId, withPhone.Select(c => c.ReferenceId).ToList(), cancellationToken);
+
             var leads = new List<DialerLead>(targets.Count);
             foreach (SidhCandidate candidate in targets)
             {
@@ -219,8 +223,12 @@ namespace SIDH_Api.Services
                 // Two independent codes, not one code plus a "?src=agent" suffix: sealing the agent marker inside the
                 // encrypted payload stops a candidate appending it to their own link to have the submission recorded as
                 // agent-assisted. Each code is purely alphanumeric; the dialer gets it as a full link (FormLinkBase + code).
-                string candidateUrl = _links.Protect(
-                    campaignId, candidate.ReferenceId, campaign.Channel, isAgent: false);
+                // The candidate link is the short code (nsdcpmkvy4.in/form/k7m2xq9bh4tw), as in SMS; the campaign's own
+                // channel is recorded for it. People added before short codes existed keep the encrypted link. The agent
+                // link stays encrypted, because the agent marker must be sealed inside it.
+                string candidateUrl = shortCodes.TryGetValue(candidate.ReferenceId, out string? shortCode)
+                    ? shortCode
+                    : _links.Protect(campaignId, candidate.ReferenceId, campaign.Channel, isAgent: false);
                 string agentUrl = _links.Protect(
                     campaignId, candidate.ReferenceId, campaign.Channel, isAgent: true);
 
@@ -336,6 +344,26 @@ namespace SIDH_Api.Services
         }
 
         // --------------------------------------------------------------- Helpers
+
+        /// <summary>The short codes (see <see cref="ShortLinkCode"/>) of these people in this campaign, by reference ID.</summary>
+        private async Task<Dictionary<string, string>> ShortCodesAsync(
+            int campaignId, IReadOnlyList<string> references, CancellationToken cancellationToken)
+        {
+            var codes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string[] slice in references.Distinct(StringComparer.OrdinalIgnoreCase).Chunk(1000))
+            {
+                var rows = await _db.CampaignRecipients.AsNoTracking()
+                    .Where(r => r.CampaignId == campaignId && slice.Contains(r.ReferenceId))
+                    .Select(r => new { r.ReferenceId, r.Token })
+                    .ToListAsync(cancellationToken);
+                foreach (var row in rows.Where(r => ShortLinkCode.IsShortCode(r.Token)))
+                {
+                    codes[row.ReferenceId] = row.Token;
+                }
+            }
+
+            return codes;
+        }
 
         /// <summary>
         /// Records that the dialer took these candidates: DeliveryStatus becomes Queued,

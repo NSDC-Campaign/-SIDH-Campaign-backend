@@ -549,11 +549,17 @@ namespace SIDH_Api.Services
                     SentDate = r.SentDate,
                     DeliveredDate = r.DeliveredDate,
                     SubmittedDate = r.SubmittedDate,
-                    FormUrl = linkBase == null || r.FormLinkCode == null
-                        ? null
-                        : linkBase + r.FormLinkCode,
+                    // Only the code for now; turned into the link below.
+                    FormUrl = linkBase == null ? null : r.FormLinkCode,
                 })
                 .ToListAsync(cancellationToken);
+
+            // A short code shows as the short link when App:ShortLinkBase is set (nsdcpmkvy4.in/f/k7m2xq9bh4tw), like in SMS;
+            // an encrypted code as {PublicBaseUrl}/form/{code}.
+            foreach (CampaignRecipientResponse item in items.Where(i => i.FormUrl != null))
+            {
+                item.FormUrl = TemplateVariables.FormLinkUrl(_app.PublicBaseUrl, _app.ShortLinkBase, item.FormUrl!);
+            }
 
             await AddDevicesAsync(campaignId, items, cancellationToken);
 

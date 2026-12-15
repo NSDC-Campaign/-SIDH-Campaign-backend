@@ -100,11 +100,12 @@ namespace SIDH_Api.Services
                 : _db.CampaignRecipients.AsNoTracking();
 
             // A short code (nsdcpmkvy4.in/f/k7m2xq9bh4tw) is only looked up. Phones sometimes change the letter case, so it
-            // is read in lower case, as stored.
+            // is read in lower case, as stored. A short code is always the candidate's own link (agents get the encrypted
+            // agent link), so "?src=agent" typed onto it cannot make a candidate's answers count as an agent's.
             if (ShortLinkCode.IsShortCode(tokenOrEncoded))
             {
                 string code = ShortLinkCode.Normalize(tokenOrEncoded);
-                return (await query.FirstOrDefaultAsync(r => r.Token == code, cancellationToken), null, null);
+                return (await query.FirstOrDefaultAsync(r => r.Token == code, cancellationToken), null, false);
             }
 
             if (_links.TryUnprotect(
