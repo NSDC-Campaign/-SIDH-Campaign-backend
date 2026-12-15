@@ -5,12 +5,15 @@ namespace SIDH_Api.Interfaces
     public interface INsdcSyncService
     {
         /// <summary>
-        /// "Sync now" (every state) or "Sync selected states": queues a run for the worker. <paramref name="states"/> are
-        /// spelled as NSDC's state filter expects them; none means a full sync. Returns the queued or already running
-        /// run's id, and whether it was newly queued (false when one was already waiting or running).
+        /// "Sync now" (every state), "Sync selected states" or "Sync by date": queues a run for the worker.
+        /// <paramref name="states"/> are spelled as NSDC's state filter expects them; none means every state. With
+        /// <paramref name="fromDate"/> and <paramref name="toDate"/> (checked with NsdcSyncService.CheckDates), only
+        /// certificates issued in those dates are fetched, and no record is marked "not seen". Returns the queued or
+        /// already running run's id, and whether it was newly queued (false when one was already waiting or running).
         /// </summary>
         Task<(int RunId, bool Queued)> RequestRunAsync(
-            int? userId, IReadOnlyCollection<string>? states = null, CancellationToken cancellationToken = default);
+            int? userId, IReadOnlyCollection<string>? states = null, DateOnly? fromDate = null, DateOnly? toDate = null,
+            CancellationToken cancellationToken = default);
 
         /// <summary>
         /// For the worker: ends runs that stopped part-way, then claims the next queued run, or starts the scheduled run

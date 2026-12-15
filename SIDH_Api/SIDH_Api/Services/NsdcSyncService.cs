@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -208,7 +209,8 @@ namespace SIDH_Api.Services
         }
 
         public async Task<(int RunId, bool Queued)> RequestRunAsync(
-            int? userId, IReadOnlyCollection<string>? states = null, CancellationToken cancellationToken = default)
+            int? userId, IReadOnlyCollection<string>? states = null, DateOnly? fromDate = null, DateOnly? toDate = null,
+            CancellationToken cancellationToken = default)
         {
             NsdcSyncRun? open = await _db.NsdcSyncRuns
                 .Where(r => r.Status == NsdcSyncStatus.Queued || r.Status == NsdcSyncStatus.Running)
@@ -226,6 +228,8 @@ namespace SIDH_Api.Services
                 RequestedByUserId = userId,
                 CreatedAt = DateTime.UtcNow,
                 States = StatesText(states),
+                FromDate = fromDate is not null && toDate is not null ? fromDate : null,
+                ToDate = fromDate is not null && toDate is not null ? toDate : null,
             };
             _db.NsdcSyncRuns.Add(run);
             try
@@ -268,6 +272,52 @@ namespace SIDH_Api.Services
 
         public static IReadOnlyList<string> SplitStates(string? text) =>
             string.IsNullOrWhiteSpace(text) ? Array.Empty<string>() : text.Split('|', StringSplitOptions.RemoveEmptyEntries);
+
+        /// <summary>Longest "Sync by date" range: a longer one should be a full sync.</summary>
+        public const int MaxDateRangeMonths = 12;
+
+        /// <summary>Today in India (the dates on the page and in NSDC's filter are Indian dates).</summary>
+        public static DateOnly TodayIst(DateTime utcNow) => DateOnly.FromDateTime(utcNow + NsdcSyncSchedule.IstOffset);
+
+        /// <summary>
+        /// Checks the certificate dates of "Sync by date": none (not limited by date), or both, From not after To, To not
+        /// after today, and at most <see cref="MaxDateRangeMonths"/> months. Returns the problem in words, or null.
+        /// </summary>
+        public static string? CheckDates(DateOnly? fromDate, DateOnly? toDate, DateOnly today)
+        {
+            if (fromDate is null && toDate is null)
+            {
+                return null;
+            }
+
+            if (fromDate is not DateOnly from || toDate is not DateOnly to)
+            {
+                return "Choose both a From date and a To date.";
+            }
+
+            if (from > to)
+            {
+                return "The From date must be on or before the To date.";
+            }
+
+            if (to > today)
+            {
+                return "The To date cannot be later than today.";
+            }
+
+            if (to > from.AddMonths(MaxDateRangeMonths))
+            {
+                return $"Choose at most {MaxDateRangeMonths} months. For more, use Sync all states.";
+            }
+
+            return null;
+        }
+
+        /// <summary>A run's dates in words, e.g. "1 Nov 2026 to 15 Dec 2026"; null for a run not limited by date.</summary>
+        public static string? DatesText(DateOnly? fromDate, DateOnly? toDate) =>
+            fromDate is DateOnly from && toDate is DateOnly to
+                ? from.ToString("d MMM yyyy", CultureInfo.InvariantCulture) + " to " + to.ToString("d MMM yyyy", CultureInfo.InvariantCulture)
+                : null;
 
         public async Task<int?> ClaimNextAsync(CancellationToken cancellationToken = default)
         {
@@ -331,9 +381,9 @@ namespace SIDH_Api.Services
                 return null;
             }
 
-            // Only full syncs count: a sync of some states does not stand in for the scheduled sync.
+            // Only full syncs count: a sync of some states or of some dates does not stand in for the scheduled sync.
             List<NsdcSyncRun> sinceStart = await _db.NsdcSyncRuns.AsNoTracking()
-                .Where(r => r.CreatedAt >= start && r.States == null)
+                .Where(r => r.CreatedAt >= start && r.States == null && r.FromDate == null)
                 .ToListAsync(cancellationToken);
             if (!NsdcSyncSchedule.ShouldStart(now, start, sinceStart, settings.RetryAfterMinutes, settings.MaxAttempts, settings.CatchUpDays))
             {
@@ -408,7 +458,8 @@ namespace SIDH_Api.Services
 
                 // The last sync of the same kind: if it stopped part-way not long ago, this one continues it.
                 NsdcSyncRun? previous = await _db.NsdcSyncRuns.AsNoTracking()
-                    .Where(r => r.Id < run.Id && r.FinishedAt != null && r.Schemes == run.Schemes && r.States == run.States)
+                    .Where(r => r.Id < run.Id && r.FinishedAt != null && r.Schemes == run.Schemes && r.States == run.States
+                        && r.FromDate == run.FromDate && r.ToDate == run.ToDate)
                     .OrderByDescending(r => r.Id)
                     .FirstOrDefaultAsync(cancellationToken);
                 List<NsdcSyncPart> previousParts = previous is null
@@ -429,8 +480,9 @@ namespace SIDH_Api.Services
                 await _db.Database.ExecuteSqlRawAsync("DELETE FROM dbo.NsdcCandidateStage", cancellationToken);
 
                 int parallel = Math.Clamp(settings.Parallel, 1, 6);
-                _logger.LogInformation("NSDC sync {RunId} started ({Trigger}) for {Schemes}, {States}.",
-                    run.Id, run.Trigger, run.Schemes, states.Count == 0 ? "every state" : $"{states.Count} state(s)");
+                _logger.LogInformation("NSDC sync {RunId} started ({Trigger}) for {Schemes}, {States}, {Dates}.",
+                    run.Id, run.Trigger, run.Schemes, states.Count == 0 ? "every state" : $"{states.Count} state(s)",
+                    DatesText(run.FromDate, run.ToDate) is string dates ? "certificates issued " + dates : "every certificate date");
                 if (states.Count == 0)
                 {
                     // One scheme at a time, with pages fetched ahead.
@@ -493,6 +545,23 @@ namespace SIDH_Api.Services
                 part.Status = NsdcSyncStatus.Failed;
                 part.Error ??= "Not finished: the sync stopped.";
                 part.FinishedAt = DateTime.UtcNow;
+            }
+
+            // The counts for the sync page, worked out here in the background rather than when the page is opened.
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    run.CountsJson = JsonSerializer.Serialize(await CountAsync(cancellationToken));
+                }
+                catch (OperationCanceledException)
+                {
+                    // Shutting down: the page works them out when it is opened.
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not work out the counts after NSDC sync {RunId}; the sync page works them out when opened.", run.Id);
+                }
             }
 
             run.FinishedAt = DateTime.UtcNow;
@@ -597,7 +666,7 @@ namespace SIDH_Api.Services
 
         /// <summary>
         /// Fetches and saves one part from its saved place to its last page, then marks the part's rows that were not
-        /// returned as "not seen". Up to <paramref name="ahead"/> pages are fetched at once (once the number of pages is
+        /// returned as "not seen" (not for a run limited by date: it sees only some of the part's rows). Up to <paramref name="ahead"/> pages are fetched at once (once the number of pages is
         /// known); they are saved in page order. An error ends this part only: it is recorded on the part, which keeps
         /// its place, and the other parts go on.
         /// </summary>
@@ -630,7 +699,7 @@ namespace SIDH_Api.Services
                     while (fetching.Count < window && (totalPages == 0 || next <= totalPages) && next <= maxPages)
                     {
                         int p = next++;
-                        fetching.Enqueue((p, FetchWithRetryAsync(part.Scheme, state, p, stop.Token)));
+                        fetching.Enqueue((p, FetchWithRetryAsync(part.Scheme, state, run.FromDate, run.ToDate, p, stop.Token)));
                     }
 
                     if (fetching.Count == 0)
@@ -728,8 +797,14 @@ namespace SIDH_Api.Services
                     }
 
                     DateTime passStart = part.PassStartedAt;
-                    int seen = await ofPart.CountAsync(c => c.LastSeenAt >= passStart, cancellationToken);
-                    if (NsdcSyncSchedule.MayMarkMissing(seen, part.TotalReported, settings.MinShareToMarkMissing))
+                    // A run limited by date asked for only some certificates, so the rows it did not get are not gone.
+                    bool dated = run.FromDate is not null;
+                    int seen = dated ? 0 : await ofPart.CountAsync(c => c.LastSeenAt >= passStart, cancellationToken);
+                    if (dated)
+                    {
+                        // Nothing to mark.
+                    }
+                    else if (NsdcSyncSchedule.MayMarkMissing(seen, part.TotalReported, settings.MinShareToMarkMissing))
                     {
                         int marked = await ofPart
                             .Where(c => c.LastSeenAt < passStart && !c.IsMissing)
@@ -933,13 +1008,14 @@ DELETE FROM dbo.NsdcCandidateStage WHERE StageKey = @key;
 SELECT @ins, @upd, @unch, @dup, @ret;";
         }
 
-        private async Task<NsdcPage> FetchWithRetryAsync(string scheme, string? state, int page, CancellationToken cancellationToken)
+        private async Task<NsdcPage> FetchWithRetryAsync(
+            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, CancellationToken cancellationToken)
         {
             for (int attempt = 0; ; attempt++)
             {
                 try
                 {
-                    return await _api.FetchPageAsync(scheme, state, page, cancellationToken);
+                    return await _api.FetchPageAsync(scheme, state, fromDate, toDate, page, cancellationToken);
                 }
                 catch (NsdcApiException ex) when (ex.Retryable && attempt < RetryDelays.Length)
                 {
@@ -1059,6 +1135,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 Schemes = string.Join(", ", settings.CleanSchemes()),
                 IncludeMissingCandidates = settings.IncludeMissingCandidates,
                 Parallel = Math.Clamp(settings.Parallel, 1, 6),
+                TodayIst = TodayIst(now),
+                MaxDateRangeMonths = MaxDateRangeMonths,
             };
 
             DateTime? autoSince = await ReadAutoSyncSinceAsync(cancellationToken);
@@ -1098,6 +1176,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                         Trigger = r.Trigger,
                         Schemes = r.Schemes,
                         States = SplitStates(r.States).ToList(),
+                        FromDate = r.FromDate,
+                        ToDate = r.ToDate,
                         CreatedAt = DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc),
                         StartedAt = Utc(r.StartedAt),
                         FinishedAt = Utc(r.FinishedAt),
@@ -1124,44 +1204,25 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                     && now - f <= TimeSpan.FromHours(Math.Max(0, settings.ResumeWithinHours))
                     && lastFinished.PartsDone < lastFinished.Parts)
                 {
-                    string what = lastFinished.States.Count == 0
-                        ? "The next full sync (scheduled, or Sync now)"
-                        : $"Syncing the same {lastFinished.States.Count} state(s) again";
+                    string what = lastFinished.FromDate is not null
+                        ? $"Syncing certificates of {DatesText(lastFinished.FromDate, lastFinished.ToDate)} again"
+                            + (lastFinished.States.Count == 0 ? "" : $" for the same {lastFinished.States.Count} state(s)")
+                        : lastFinished.States.Count == 0
+                            ? "The next full sync (scheduled, or Sync now)"
+                            : $"Syncing the same {lastFinished.States.Count} state(s) again";
                     dto.ResumeNote = $"{what} continues where run {lastFinished.Id} stopped: "
                         + $"{lastFinished.Parts - lastFinished.PartsDone} of {lastFinished.Parts} part(s) left, each from its last saved page.";
                 }
 
-                // The counts read the whole table (lakhs of rows), so they are worked out again only when a sync has
-                // finished since, not on every refresh of the page.
+                // The counts read the whole table (lakhs of rows), so each sync saves them when it ends and the page uses
+                // the ones saved by the last finished sync. Only when those are missing (an older sync, or the counting
+                // failed) are they worked out here, once per finished sync.
                 int version = runs.Where(r => r.FinishedAt is not null).Select(r => r.Id).DefaultIfEmpty(0).Max();
                 NsdcCounts counts = await _cache.GetOrCreateAsync($"nsdc:sync:counts:{version}", async entry =>
                 {
                     entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromDays(1);
-                    List<NsdcSchemeCountDto> perScheme = await _db.NsdcCandidates.AsNoTracking()
-                        .GroupBy(c => c.Scheme)
-                        .Select(g => new NsdcSchemeCountDto
-                        {
-                            Scheme = g.Key,
-                            Rows = g.Count(),
-                            Candidates = g.Select(c => c.CandidateId).Distinct().Count(),
-                            NotSeen = g.Count(c => c.IsMissing),
-                        })
-                        .OrderBy(s => s.Scheme)
-                        .ToListAsync(cancellationToken);
-                    int candidates = perScheme.Count == 0 ? 0 : await _db.NsdcCandidates.Select(c => c.CandidateId).Distinct().CountAsync(cancellationToken);
-                    List<NsdcStateCount> perState = perScheme.Count == 0
-                        ? new List<NsdcStateCount>()
-                        : await _db.NsdcCandidates.AsNoTracking()
-                            .GroupBy(c => c.CanState)
-                            .Select(g => new NsdcStateCount
-                            {
-                                State = g.Key,
-                                Rows = g.Count(),
-                                Candidates = g.Select(c => c.CandidateId).Distinct().Count(),
-                                NotSeen = g.Count(c => c.IsMissing),
-                            })
-                            .ToListAsync(cancellationToken);
-                    return new NsdcCounts(perScheme, candidates, perState);
+                    string? saved = version == 0 ? null : runs.First(r => r.Id == version).CountsJson;
+                    return ReadCounts(saved) ?? await CountAsync(cancellationToken);
                 }) ?? new NsdcCounts(new List<NsdcSchemeCountDto>(), 0, new List<NsdcStateCount>());
 
                 dto.PerScheme = counts.PerScheme;
@@ -1171,6 +1232,7 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 dto.TablesExist = true;
 
                 await AddStatesAsync(dto, counts.PerState, cancellationToken);
+                await AddDefaultFromDateAsync(dto, cancellationToken);
             }
             catch (SqlException ex) when (ex.Number == 208)
             {
@@ -1211,8 +1273,9 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 appStates = new List<string>(); // no state list in this database
             }
 
+            // Syncs of states by date do not count: they fetch only some certificates of the state.
             var stateParts = await _db.NsdcSyncParts.AsNoTracking()
-                .Where(p => p.State != "")
+                .Where(p => p.State != "" && _db.NsdcSyncRuns.Any(r => r.Id == p.RunId && r.FromDate == null))
                 .OrderByDescending(p => p.RunId)
                 .Take(5000)
                 .Select(p => new { p.RunId, p.State, p.Status, p.FinishedAt, p.TotalReported, p.Error })
@@ -1229,7 +1292,7 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
 
             // The last complete full sync covers every state.
             var lastFull = await _db.NsdcSyncRuns.AsNoTracking()
-                .Where(r => r.States == null && r.Status == NsdcSyncStatus.Succeeded)
+                .Where(r => r.States == null && r.FromDate == null && r.Status == NsdcSyncStatus.Succeeded)
                 .OrderByDescending(r => r.Id)
                 .Select(r => new { r.Id, r.FinishedAt })
                 .FirstOrDefaultAsync(cancellationToken);
@@ -1284,6 +1347,79 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
             }
 
             dto.StateOptions = rows.Values.Select(r => r.State).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>
+        /// The default From date of "Sync by date": the Indian date on which the last complete full sync began (when it
+        /// continued an earlier run, the date that run began), so certificates issued since then are fetched. The day
+        /// itself is included: certificates issued that day may have come after the sync read them.
+        /// </summary>
+        private async Task AddDefaultFromDateAsync(NsdcSyncStatusDto dto, CancellationToken cancellationToken)
+        {
+            var lastFull = await _db.NsdcSyncRuns.AsNoTracking()
+                .Where(r => r.States == null && r.FromDate == null && r.Status == NsdcSyncStatus.Succeeded)
+                .OrderByDescending(r => r.Id)
+                .Select(r => new { r.Id, r.StartedAt, r.CreatedAt })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (lastFull is null)
+            {
+                return;
+            }
+
+            DateTime? passStart = await _db.NsdcSyncParts.AsNoTracking()
+                .Where(p => p.RunId == lastFull.Id)
+                .MinAsync(p => (DateTime?)p.PassStartedAt, cancellationToken);
+            DateTime began = passStart ?? lastFull.StartedAt ?? lastFull.CreatedAt;
+            dto.LastFullSyncStartedUtc = DateTime.SpecifyKind(began, DateTimeKind.Utc);
+            dto.DefaultFromDate = TodayIst(began);
+        }
+
+        /// <summary>Rows, candidates and "not seen" rows per scheme and per state. Reads the whole table.</summary>
+        private async Task<NsdcCounts> CountAsync(CancellationToken cancellationToken)
+        {
+            List<NsdcSchemeCountDto> perScheme = await _db.NsdcCandidates.AsNoTracking()
+                .GroupBy(c => c.Scheme)
+                .Select(g => new NsdcSchemeCountDto
+                {
+                    Scheme = g.Key,
+                    Rows = g.Count(),
+                    Candidates = g.Select(c => c.CandidateId).Distinct().Count(),
+                    NotSeen = g.Count(c => c.IsMissing),
+                })
+                .OrderBy(s => s.Scheme)
+                .ToListAsync(cancellationToken);
+            int candidates = perScheme.Count == 0 ? 0 : await _db.NsdcCandidates.Select(c => c.CandidateId).Distinct().CountAsync(cancellationToken);
+            List<NsdcStateCount> perState = perScheme.Count == 0
+                ? new List<NsdcStateCount>()
+                : await _db.NsdcCandidates.AsNoTracking()
+                    .GroupBy(c => c.CanState)
+                    .Select(g => new NsdcStateCount
+                    {
+                        State = g.Key,
+                        Rows = g.Count(),
+                        Candidates = g.Select(c => c.CandidateId).Distinct().Count(),
+                        NotSeen = g.Count(c => c.IsMissing),
+                    })
+                    .ToListAsync(cancellationToken);
+            return new NsdcCounts(perScheme, candidates, perState);
+        }
+
+        /// <summary>Counts saved by a sync; null when there are none or they cannot be read.</summary>
+        private static NsdcCounts? ReadCounts(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<NsdcCounts>(json);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
 
         private sealed record NsdcCounts(List<NsdcSchemeCountDto> PerScheme, int Candidates, List<NsdcStateCount> PerState);

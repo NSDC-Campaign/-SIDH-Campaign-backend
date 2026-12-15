@@ -9,7 +9,8 @@ using SIDH_Api.Services;
 namespace SIDH_Api.Controllers
 {
     /// <summary>
-    /// The NSDC candidate sync: its status (settings, counts, recent runs; never names or numbers), "Sync now", "Sync states" and the automatic-sync switch.
+    /// The NSDC candidate sync: its status (settings, counts, recent runs; never names or numbers), "Sync now", "Sync states",
+    /// "Sync by date" and the automatic-sync switch.
     /// Reading needs reporting access; starting a sync or changing the switch needs candidate-directory access (see RoleAccessConvention).
     /// </summary>
     [ApiController]
@@ -35,7 +36,8 @@ namespace SIDH_Api.Controllers
 
         /// <summary>
         /// Queues a sync now: of every state, or only of the states in the body (as offered in the status's
-        /// StateOptions). When one is already waiting or running, that one is returned instead.
+        /// StateOptions); of every certificate, or only of those issued from FromDate to ToDate. When one is already
+        /// waiting or running, that one is returned instead.
         /// </summary>
         [HttpPost("run")]
         public async Task<IActionResult> Run(
@@ -80,18 +82,28 @@ namespace SIDH_Api.Controllers
                 return BadRequest(new { success = false, message = $"Choose at most {NsdcSyncService.MaxStates} states, or sync every state.", data = (object?)null });
             }
 
-            int? userId = CurrentUserId();
-            (int runId, bool queued) = await _sync.RequestRunAsync(userId, states.Count == 0 ? null : states, cancellationToken);
-            if (queued)
+            DateOnly? fromDate = request?.FromDate, toDate = request?.ToDate;
+            if (NsdcSyncService.CheckDates(fromDate, toDate, NsdcSyncService.TodayIst(DateTime.UtcNow)) is string dateProblem)
             {
-                await _audit.LogAsync(userId, states.Count == 0 ? "StartCandidateSync" : "StartCandidateStateSync", "NsdcSyncRun", runId.ToString(), cancellationToken);
+                return BadRequest(new { success = false, message = dateProblem, data = (object?)null });
             }
 
+            bool dated = fromDate is not null;
+            int? userId = CurrentUserId();
+            (int runId, bool queued) = await _sync.RequestRunAsync(userId, states.Count == 0 ? null : states, fromDate, toDate, cancellationToken);
+            if (queued)
+            {
+                string action = dated ? "StartCandidateDateSync" : states.Count == 0 ? "StartCandidateSync" : "StartCandidateStateSync";
+                await _audit.LogAsync(userId, action, "NsdcSyncRun", runId.ToString(), cancellationToken);
+            }
+
+            string what = (dated ? $"Sync of certificates issued {NsdcSyncService.DatesText(fromDate, toDate)}" : "Sync")
+                + (states.Count == 0 ? (dated ? " (all states)" : "") : $" for {states.Distinct().Count()} state(s)");
             return Ok(new
             {
                 success = true,
                 message = queued
-                    ? (states.Count == 0 ? "Sync queued. It starts within a minute." : $"Sync of {states.Distinct().Count()} state(s) queued. It starts within a minute.")
+                    ? $"{what} queued. It starts within a minute."
                     : "A sync is already waiting or running. Try again when it has finished.",
                 data = new { runId, queued },
             });

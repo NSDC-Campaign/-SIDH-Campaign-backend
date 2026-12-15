@@ -6,7 +6,8 @@
       dbo.NsdcCandidates      one row per candidate per batch, copied from the API. The name and phone number are
                               stored ENCRYPTED (key: App Service setting Candidates__EncryptionKey); every other value
                               is kept as the API sent it.
-      dbo.NsdcSyncRuns        one row per sync run (the quarterly sync, "Sync now", or a sync of selected states):
+      dbo.NsdcSyncRuns        one row per sync run (the quarterly sync, "Sync now", a sync of selected states, or a
+                              sync by certificate date):
                               when, how many records, and any error. Counts only.
       dbo.NsdcSyncParts       one row per scheme and state within a run: where it has got to (so a stopped sync is
                               continued, not started again) and its counts. Counts only.
@@ -30,6 +31,9 @@ BEGIN
         RequestedByUserId INT            NULL,
         Schemes           NVARCHAR(50)   NULL,
         States            NVARCHAR(4000) NULL,
+        FromDate          DATE           NULL,
+        ToDate            DATE           NULL,
+        CountsJson        NVARCHAR(MAX)  NULL,
         CreatedAt         DATETIME2      NOT NULL CONSTRAINT DF_NsdcSyncRuns_CreatedAt DEFAULT (SYSUTCDATETIME()),
         StartedAt         DATETIME2      NULL,
         FinishedAt        DATETIME2      NULL,
@@ -58,6 +62,20 @@ IF COL_LENGTH('dbo.NsdcSyncRuns', 'States') IS NULL
 BEGIN
     ALTER TABLE dbo.NsdcSyncRuns ADD States NVARCHAR(4000) NULL;
     PRINT 'Added States to dbo.NsdcSyncRuns.';
+END
+
+-- The certificate issue dates of a "Sync by date" run (added 2026-12-15). Both null: not limited by date.
+IF COL_LENGTH('dbo.NsdcSyncRuns', 'FromDate') IS NULL
+BEGIN
+    ALTER TABLE dbo.NsdcSyncRuns ADD FromDate DATE NULL, ToDate DATE NULL;
+    PRINT 'Added FromDate and ToDate to dbo.NsdcSyncRuns.';
+END
+
+-- The table's counts saved at the end of a run, for the sync page (added 2026-12-15). Counts only.
+IF COL_LENGTH('dbo.NsdcSyncRuns', 'CountsJson') IS NULL
+BEGIN
+    ALTER TABLE dbo.NsdcSyncRuns ADD CountsJson NVARCHAR(MAX) NULL;
+    PRINT 'Added CountsJson to dbo.NsdcSyncRuns.';
 END
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_NsdcSyncRuns_Status' AND object_id = OBJECT_ID('dbo.NsdcSyncRuns'))
@@ -229,7 +247,7 @@ END
     CHECKS (read only; no names or phone numbers shown)
 
     -- The last ten sync runs.
-    SELECT TOP 10 Id, Status, [Trigger], Schemes, States, StartedAt, FinishedAt, PagesFetched, TotalReported, RecordsReceived,
+    SELECT TOP 10 Id, Status, [Trigger], Schemes, States, FromDate, ToDate, StartedAt, FinishedAt, PagesFetched, TotalReported, RecordsReceived,
            Inserted, Updated, Unchanged, Duplicates, Skipped, MarkedMissing, Returned, Error
     FROM dbo.NsdcSyncRuns ORDER BY Id DESC;
 

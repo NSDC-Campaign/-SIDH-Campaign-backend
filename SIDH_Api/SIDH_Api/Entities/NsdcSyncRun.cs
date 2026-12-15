@@ -60,4 +60,19 @@ public partial class NsdcSyncRun
     /// sync, or "Sync now").
     /// </summary>
     public string? States { get; set; }
+
+    /// <summary>
+    /// First certificate issue date asked for ("Sync by date"); null with <see cref="ToDate"/> for a sync not limited by date.
+    /// A run limited by date only adds and updates records: it never marks others "not seen".
+    /// </summary>
+    public DateOnly? FromDate { get; set; }
+
+    /// <summary>Last certificate issue date asked for, inclusive.</summary>
+    public DateOnly? ToDate { get; set; }
+
+    /// <summary>
+    /// The table's counts (per scheme and per state; no names or numbers) worked out at the end of this run, so the
+    /// sync page does not count lakhs of rows when it is opened. Null when they could not be worked out.
+    /// </summary>
+    public string? CountsJson { get; set; }
 }

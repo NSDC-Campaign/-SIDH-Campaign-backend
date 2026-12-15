@@ -53,6 +53,21 @@ namespace SIDH_Api.DTOs.Nsdc
 
         /// <summary>NSDC calls made at the same time (NsdcApi:Parallel).</summary>
         public int Parallel { get; set; }
+
+        /// <summary>Today in India: the latest To date "Sync by date" accepts.</summary>
+        public DateOnly TodayIst { get; set; }
+
+        /// <summary>
+        /// The default From date of "Sync by date": the Indian date the last complete full sync began. Null when no full
+        /// sync has finished yet.
+        /// </summary>
+        public DateOnly? DefaultFromDate { get; set; }
+
+        /// <summary>When the last complete full sync began (UTC); null when none has finished.</summary>
+        public DateTime? LastFullSyncStartedUtc { get; set; }
+
+        /// <summary>Longest date range "Sync by date" accepts, in months.</summary>
+        public int MaxDateRangeMonths { get; set; }
     }
 
     /// <summary>One state on the sync page. Counts and dates only.</summary>
@@ -117,6 +132,11 @@ namespace SIDH_Api.DTOs.Nsdc
 
         /// <summary>The states synced, as NSDC spells them; empty for a full sync.</summary>
         public List<string> States { get; set; } = new();
+
+        /// <summary>The certificate issue dates of a "Sync by date" run (inclusive); null for a run not limited by date.</summary>
+        public DateOnly? FromDate { get; set; }
+
+        public DateOnly? ToDate { get; set; }
 
         /// <summary>Parts of the run (one per scheme, or per scheme and state), and how many of them finished.</summary>
         public int Parts { get; set; }

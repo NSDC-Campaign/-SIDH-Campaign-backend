@@ -28,6 +28,7 @@ namespace SIDH_Api.Services
 
         private readonly SidhContext _db;
         private readonly ICampaignAudienceService _audience;
+        private readonly ISidhCandidateService _sidh;
         private readonly ISmsCampaignSender _sender;
         private readonly IServiceScopeFactory _scopes;
         private readonly IAuditService _audit;
@@ -38,6 +39,7 @@ namespace SIDH_Api.Services
         public CampaignRunService(
             SidhContext db,
             ICampaignAudienceService audience,
+            ISidhCandidateService sidh,
             ISmsCampaignSender sender,
             IServiceScopeFactory scopes,
             IAuditService audit,
@@ -47,6 +49,7 @@ namespace SIDH_Api.Services
         {
             _db = db;
             _audience = audience;
+            _sidh = sidh;
             _sender = sender;
             _scopes = scopes;
             _audit = audit;
@@ -278,6 +281,20 @@ namespace SIDH_Api.Services
             {
                 await ReleaseAsync(runId, owner, null);
             }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart: the candidate list is still being read. Not an error; tried again in a minute.
+                _logger.LogInformation("Run {RunId} waits for the candidate list to load.", runId);
+                string note = ex.ReadFailed
+                    ? "Trying again in a minute: the candidate list could not be read from the database."
+                    : "Waiting for the candidate list to load after a restart; trying again in a minute.";
+                DateTime retryAt = DateTime.UtcNow.AddMinutes(1);
+                await _db.CampaignRuns
+                    .Where(r => r.CampaignRunId == runId && r.LeaseOwner == owner)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.LastError, note)
+                        .SetProperty(r => r.LeaseUntil, retryAt)
+                        .SetProperty(r => r.UpdatedDate, DateTime.UtcNow), CancellationToken.None);
+            }
             catch (Exception ex)
             {
                 // Recorded on the run for the page, and tried again a minute later (the lease is kept until then).
@@ -316,30 +333,10 @@ namespace SIDH_Api.Services
             }
 
             ExecuteCampaignRequest request = JsonSerializer.Deserialize<ExecuteCampaignRequest>(run.RequestJson, Json) ?? new ExecuteCampaignRequest();
-            ResolvedAudience audience = await _audience.ResolveAsync(campaign, request, stoppingToken);
 
-            // Everyone this run already has an SMS log for (sent or failed): never sent to again by this run.
-            var logged = await _db.Smslogs.AsNoTracking()
-                .Where(l => l.CampaignId == run.CampaignId && l.SmslogId > run.StartLogId)
-                .Select(l => new { l.ReferenceId, Sent = l.SentDate != null })
-                .ToListAsync(stoppingToken);
-            var handled = logged.Select(l => l.ReferenceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            List<SidhCandidate> queue = Queue(audience.Targets, handled, run.LastReferenceId);
-
-            // A resumed run counts sent and failed again from the logs (a batch cut short by a restart was sent but not
-            // counted), and the total grows if new candidates joined the audience meanwhile.
-            if (run.LastReferenceId is not null || logged.Count > 0)
-            {
-                int sent = logged.Count(l => l.Sent);
-                int failed = logged.Count - sent;
-                int total = Math.Max(run.Total, sent + failed + run.NotSent + queue.Count);
-                await _db.CampaignRuns.Where(r => r.CampaignRunId == runId)
-                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Sent, sent).SetProperty(r => r.Failed, failed)
-                        .SetProperty(r => r.Total, total), stoppingToken);
-            }
-
-            _logger.LogInformation("Run {RunId} (campaign {CampaignId}): {Count} candidate(s) to send.", runId, run.CampaignId, queue.Count);
+            // Only reference IDs are kept for the hours a send can take; each batch is looked up in the list held at
+            // the time (see the loop).
+            List<string> queue = await PrepareQueueAsync(run, campaign, request, stoppingToken);
 
             var pacer = new SendPacer(_settings.MaxPerSecond);
             int batchSize = _settings.EffectiveBatchSize;
@@ -363,12 +360,22 @@ namespace SIDH_Api.Services
                     return;
                 }
 
-                List<SidhCandidate> batch = queue.GetRange(start, Math.Min(batchSize, queue.Count - start));
-                BatchResult result = await SendBatchAsync(plan, batch, request.ProviderId, run.StartedBy, pacer, stoppingToken);
+                // The batch's candidates from the list held now (newer data after a sync). Anyone no longer in it is
+                // counted as not sent.
+                List<string> ids = queue.GetRange(start, Math.Min(batchSize, queue.Count - start));
+                IReadOnlyDictionary<string, SidhCandidate> current = await _sidh.FindAsync(ids, stoppingToken);
+                List<SidhCandidate> batch = ids.Select(id => current.GetValueOrDefault(id)).OfType<SidhCandidate>().ToList();
+                int gone = ids.Count - batch.Count;
+
+                BatchResult result = batch.Count == 0
+                    ? new BatchResult(0, 0, 0, null, Complete: true)
+                    : await SendBatchAsync(plan, batch, request.ProviderId, run.StartedBy, pacer, stoppingToken);
+                result = result with { NotSent = result.NotSent + gone };
 
                 // The cursor moves only past a batch sent in full; a batch cut short is picked up again (the SMS logs
                 // keep its sent part from going twice).
-                string? last = result.Complete ? batch[^1].ReferenceId : null;
+                string? last = result.Complete ? ids[^1] : null;
+
                 DateTime now = DateTime.UtcNow;
                 DateTime until = now + _settings.Lease;
                 await _db.CampaignRuns.Where(r => r.CampaignRunId == runId)
@@ -404,6 +411,44 @@ namespace SIDH_Api.Services
                     .SetProperty(r => r.LeaseOwner, (string?)null)
                     .SetProperty(r => r.LeaseUntil, (DateTime?)null), CancellationToken.None);
             _logger.LogInformation("Run {RunId} (campaign {CampaignId}) completed.", runId, run.CampaignId);
+        }
+
+        /// <summary>
+        /// Who this run still has to send to, as reference IDs in order. The audience, the logs and the other working
+        /// lists live only in this method, so they are freed before the hours of sending begin. On a resume the
+        /// progress figures are worked out again here.
+        /// </summary>
+        private async Task<List<string>> PrepareQueueAsync(
+            CampaignRun run, Campaign campaign, ExecuteCampaignRequest request, CancellationToken stoppingToken)
+        {
+            ResolvedAudience audience = await _audience.ResolveAsync(campaign, request, stoppingToken);
+
+            // Everyone this run already has an SMS log for (sent or failed): never sent to again by this run.
+            var logged = await _db.Smslogs.AsNoTracking()
+                .Where(l => l.CampaignId == run.CampaignId && l.SmslogId > run.StartLogId)
+                .Select(l => new { l.ReferenceId, Sent = l.SentDate != null })
+                .ToListAsync(stoppingToken);
+            var handled = logged.Select(l => l.ReferenceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            List<string> queue = Queue(audience.Targets, handled);
+
+            // A resumed run counts sent and failed again from the logs (a batch cut short by a restart was sent but not
+            // counted). Everyone without a log is in the queue again, including those not sent last time (they are
+            // checked again and counted afresh) and candidates who joined the audience meanwhile, so "not sent" starts
+            // from zero and the total is worked out again.
+            if (run.LastReferenceId is not null || logged.Count > 0 || run.NotSent > 0)
+            {
+                int sent = logged.Count(l => l.Sent);
+                int failed = logged.Count - sent;
+                int total = sent + failed + queue.Count;
+                await _db.CampaignRuns.Where(r => r.CampaignRunId == run.CampaignRunId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Sent, sent).SetProperty(r => r.Failed, failed)
+                        .SetProperty(r => r.NotSent, 0).SetProperty(r => r.Total, total), stoppingToken);
+            }
+
+            _logger.LogInformation("Run {RunId} (campaign {CampaignId}): {Count} candidate(s) to send.", run.CampaignRunId, run.CampaignId, queue.Count);
+
+            return queue;
         }
 
         private sealed record BatchResult(int Sent, int Failed, int NotSent, string? HaltReason, bool Complete);
@@ -495,14 +540,15 @@ namespace SIDH_Api.Services
         // ------------------------------------------------------------------ pure helpers (tested)
 
         /// <summary>
-        /// Who is still to be sent: the audience in reference ID order, without those this run already logged, and
-        /// after the last reference ID of the last finished batch.
+        /// Who is still to be sent: the audience in reference ID order, without those this run already logged (sent or
+        /// failed). Not limited to IDs after the run's last position: a candidate who joined the audience during the run
+        /// (a candidate sync) may sort before it and must still be sent to.
         /// </summary>
-        public static List<SidhCandidate> Queue(IEnumerable<SidhCandidate> targets, IReadOnlySet<string> handled, string? lastReferenceId) =>
+        public static List<string> Queue(IEnumerable<SidhCandidate> targets, IReadOnlySet<string> handled) =>
             targets
-                .Where(c => !handled.Contains(c.ReferenceId)
-                            && (lastReferenceId is null || StringComparer.OrdinalIgnoreCase.Compare(c.ReferenceId, lastReferenceId) > 0))
-                .OrderBy(c => c.ReferenceId, StringComparer.OrdinalIgnoreCase)
+                .Select(c => c.ReferenceId)
+                .Where(id => !handled.Contains(id))
+                .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
         public static CampaignRunResponse ToResponse(CampaignRun run)

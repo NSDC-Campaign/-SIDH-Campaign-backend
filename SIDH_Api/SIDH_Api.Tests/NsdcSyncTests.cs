@@ -111,7 +111,7 @@ namespace SIDH_Api.Tests
         {
             var handler = new FakeHandler(HttpStatusCode.OK, NsdcFakes.Response(NsdcFakes.Page(4, 10, 5)));
 
-            NsdcPage page = await Client(handler).FetchPageAsync("STT", null, 4, TestContext.Current.CancellationToken);
+            NsdcPage page = await Client(handler).FetchPageAsync("STT", null, null, null, 4, TestContext.Current.CancellationToken);
 
             Assert.Equal(4, page.Page);
             Assert.Equal(HttpMethod.Post, handler.Method);
@@ -129,11 +129,45 @@ namespace SIDH_Api.Tests
         {
             var handler = new FakeHandler(HttpStatusCode.OK, NsdcFakes.Response(NsdcFakes.Page(1, 10, 1)));
 
-            await Client(handler).FetchPageAsync("SP", " UTTARAKHAND ", 1, TestContext.Current.CancellationToken);
+            await Client(handler).FetchPageAsync("SP", " UTTARAKHAND ", null, null, 1, TestContext.Current.CancellationToken);
 
             using JsonDocument sent = JsonDocument.Parse(handler.Body!);
             Assert.Equal("UTTARAKHAND", sent.RootElement.GetProperty("state").GetString());
             Assert.Equal("SP", sent.RootElement.GetProperty("scheme").GetString());
+        }
+
+        [Fact]
+        public async Task A_sync_by_date_sends_the_certificate_dates()
+        {
+            var handler = new FakeHandler(HttpStatusCode.OK, NsdcFakes.Response(NsdcFakes.Page(1, 10, 1)));
+
+            await Client(handler).FetchPageAsync("SP", "UTTARAKHAND", new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 5), 1, TestContext.Current.CancellationToken);
+
+            using JsonDocument sent = JsonDocument.Parse(handler.Body!);
+            Assert.Equal("2026-11-01", sent.RootElement.GetProperty("fromDate").GetString());
+            Assert.Equal("2026-12-05", sent.RootElement.GetProperty("toDate").GetString());
+            Assert.Equal("UTTARAKHAND", sent.RootElement.GetProperty("state").GetString());
+            Assert.Equal(1, sent.RootElement.GetProperty("page").GetInt32());
+        }
+
+        [Fact]
+        public void Sync_by_date_accepts_only_a_sensible_range()
+        {
+            var today = new DateOnly(2026, 12, 15);
+            Assert.Null(NsdcSyncService.CheckDates(null, null, today));                                            // not limited by date
+            Assert.Null(NsdcSyncService.CheckDates(new DateOnly(2026, 10, 1), today, today));                       // up to today
+            Assert.Null(NsdcSyncService.CheckDates(today, today, today));                                           // one day
+            Assert.Null(NsdcSyncService.CheckDates(new DateOnly(2025, 12, 15), today, today));                      // exactly 12 months
+            Assert.Contains("both", NsdcSyncService.CheckDates(new DateOnly(2026, 10, 1), null, today));
+            Assert.Contains("both", NsdcSyncService.CheckDates(null, today, today));
+            Assert.Contains("on or before", NsdcSyncService.CheckDates(today, new DateOnly(2026, 12, 1), today));
+            Assert.Contains("later than today", NsdcSyncService.CheckDates(new DateOnly(2026, 12, 1), today.AddDays(1), today));
+            Assert.Contains("12 months", NsdcSyncService.CheckDates(new DateOnly(2025, 12, 14), today, today));
+
+            // Indian date: 19:00 UTC on 14 Dec is already 15 Dec in India.
+            Assert.Equal(today, NsdcSyncService.TodayIst(new DateTime(2026, 12, 14, 19, 0, 0)));
+            Assert.Equal("1 Nov 2026 to 15 Dec 2026", NsdcSyncService.DatesText(new DateOnly(2026, 11, 1), today));
+            Assert.Null(NsdcSyncService.DatesText(null, null));
         }
 
         [Theory]
@@ -146,7 +180,7 @@ namespace SIDH_Api.Tests
             var handler = new FakeHandler(code, "{\"success\":false,\"message\":\"Something\"}");
 
             var ex = await Assert.ThrowsAsync<NsdcApiException>(() =>
-                Client(handler).FetchPageAsync("SP", null, 1, TestContext.Current.CancellationToken));
+                Client(handler).FetchPageAsync("SP", null, null, null, 1, TestContext.Current.CancellationToken));
 
             Assert.Equal(retryable, ex.Retryable);
             Assert.Contains(((int)code).ToString(), ex.Message);
@@ -160,7 +194,7 @@ namespace SIDH_Api.Tests
             var client = new NsdcApiClient(new HttpClient(handler),
                 Substitute.For<IOptionsMonitor<NsdcApiSettings>>().Configure(new NsdcApiSettings { Url = "https://x.test" }));
 
-            var ex = await Assert.ThrowsAsync<NsdcApiException>(() => client.FetchPageAsync("SP", null, 1, TestContext.Current.CancellationToken));
+            var ex = await Assert.ThrowsAsync<NsdcApiException>(() => client.FetchPageAsync("SP", null, null, null, 1, TestContext.Current.CancellationToken));
 
             Assert.Contains("NsdcApi__SecretKey", ex.Message);
             Assert.Contains("NsdcApi__AesKey", ex.Message);
@@ -255,6 +289,36 @@ namespace SIDH_Api.Tests
             Assert.False(protector.IsConfigured);
             Assert.Throws<InvalidOperationException>(() => protector.Protect("x"));
             Assert.True(Create(null, "Development").IsConfigured);
+        }
+
+        [Fact]
+        public void Long_damaged_and_badly_encoded_values_are_handled()
+        {
+            CandidateDataProtector protector = Create(NewKey());
+            string longName = string.Concat(Enumerable.Repeat("नाम ", 300)); // decodes to more than fits on the stack
+
+            string stored = protector.Protect(longName)!;
+            Assert.Equal(longName, protector.Reveal(stored));
+
+            // One character changed: the tag check fails, so nothing is returned.
+            char[] chars = stored.ToCharArray();
+            chars[10] = chars[10] == 'A' ? 'B' : 'A';
+            Assert.Null(protector.Reveal(new string(chars)));
+            Assert.Null(protector.Reveal("enc1.%%%not-base64%%%"));
+            Assert.Null(protector.Reveal("enc1.AAAA"));
+        }
+
+        [Fact]
+        public void Values_can_be_read_on_many_threads_at_once()
+        {
+            CandidateDataProtector protector = Create(NewKey());
+            string[] values = Enumerable.Range(0, 2000).Select(i => "Candidate " + i).ToArray();
+            string[] stored = values.Select(v => protector.Protect(v)!).ToArray();
+
+            string?[] read = new string?[values.Length];
+            Parallel.For(0, values.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i => read[i] = protector.Reveal(stored[i]));
+
+            Assert.Equal(values, read);
         }
 
         [Fact]

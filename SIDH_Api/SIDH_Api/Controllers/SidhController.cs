@@ -63,6 +63,11 @@ namespace SIDH_Api.Controllers
 
                 return Ok(new { success = true, message = "Success", data });
             }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { success = false, message = ex.Message, data = (object?)null });
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "SIDH candidate fetch failed.");

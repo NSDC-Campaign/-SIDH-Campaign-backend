@@ -44,9 +44,16 @@ namespace SIDH_Api.Helpers
         public const string Prefix = "enc1.";
         private const int NonceSize = 12;
         private const int TagSize = 16;
+        private const int StackLimit = 512;
 
         private readonly byte[] _key;
         private readonly byte[] _fingerprintKey;
+
+        /// <summary>
+        /// One AES-GCM object per thread, made once and reused: making one for every value (it sets up the key each time)
+        /// took about 3 times as long when lakhs of candidates are read. An AesGcm object must not be shared between threads.
+        /// </summary>
+        private readonly ThreadLocal<AesGcm> _aes;
 
         public CandidateDataProtector(IOptions<CandidateDataSettings> settings, IOptions<JwtSettings> jwt, IHostEnvironment environment)
         {
@@ -75,6 +82,9 @@ namespace SIDH_Api.Helpers
             _fingerprintKey = _key.Length == 32
                 ? HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes("sidh-candidate-fingerprint-v1"))
                 : Array.Empty<byte>();
+
+            byte[] key = _key;
+            _aes = new ThreadLocal<AesGcm>(() => new AesGcm(key, TagSize));
         }
 
         public bool IsConfigured => _key.Length == 32;
@@ -98,8 +108,7 @@ namespace SIDH_Api.Helpers
             byte[] tag = new byte[TagSize];
             byte[] ciphertext = new byte[data.Length];
 
-            using var aes = new AesGcm(_key, TagSize);
-            aes.Encrypt(nonce, data, ciphertext, tag);
+            _aes.Value!.Encrypt(nonce, data, ciphertext, tag);
 
             byte[] output = new byte[NonceSize + TagSize + ciphertext.Length];
             nonce.CopyTo(output, 0);
@@ -115,27 +124,33 @@ namespace SIDH_Api.Helpers
                 return null;
             }
 
+            // Names and numbers are short, so the bytes are decoded on the stack rather than into new arrays.
+            ReadOnlySpan<char> encoded = stored.AsSpan(Prefix.Length);
+            int maxLength = encoded.Length / 4 * 3;
+            Span<byte> data = maxLength <= StackLimit ? stackalloc byte[StackLimit] : new byte[maxLength];
+            Span<byte> plaintext = maxLength <= StackLimit ? stackalloc byte[StackLimit] : new byte[maxLength];
             try
             {
-                byte[] data = Convert.FromBase64String(stored[Prefix.Length..]);
-                if (data.Length <= NonceSize + TagSize)
+                if (!Convert.TryFromBase64Chars(encoded, data, out int length) || length <= NonceSize + TagSize)
                 {
                     return null;
                 }
 
-                byte[] plaintext = new byte[data.Length - NonceSize - TagSize];
-                using var aes = new AesGcm(_key, TagSize);
-                aes.Decrypt(
-                    data.AsSpan(0, NonceSize),
-                    data.AsSpan(NonceSize + TagSize),
-                    data.AsSpan(NonceSize, TagSize),
+                plaintext = plaintext[..(length - NonceSize - TagSize)];
+                _aes.Value!.Decrypt(
+                    data[..NonceSize],
+                    data[(NonceSize + TagSize)..length],
+                    data.Slice(NonceSize, TagSize),
                     plaintext);
-
                 return Encoding.UTF8.GetString(plaintext);
             }
-            catch (Exception ex) when (ex is FormatException or CryptographicException)
+            catch (CryptographicException)
             {
                 return null;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
             }
         }
 

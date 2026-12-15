@@ -16,28 +16,32 @@ namespace SIDH_Api.Tests
         [Fact]
         public void The_queue_is_in_reference_id_order()
         {
-            List<SidhCandidate> queue = CampaignRunService.Queue(new[] { C("B2"), C("a1"), C("C3") }, None, null);
+            List<string> queue = CampaignRunService.Queue(new[] { C("B2"), C("a1"), C("C3") }, None);
 
-            Assert.Equal(new[] { "a1", "B2", "C3" }, queue.Select(c => c.ReferenceId));
+            Assert.Equal(new[] { "a1", "B2", "C3" }, queue);
         }
 
         [Fact]
-        public void A_resumed_run_starts_after_the_last_finished_batch()
+        public void A_resumed_run_sends_to_everyone_not_yet_logged_including_candidates_who_joined_meanwhile()
         {
-            List<SidhCandidate> queue = CampaignRunService.Queue(new[] { C("A1"), C("A2"), C("A3"), C("A4") }, None, "a2");
+            // A1, A2 and A4 were sent before a restart. A0 joined the audience during the run (a candidate sync) and sorts
+            // before the run's last position; it is still sent to.
+            var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a1", "A2", "a4" };
 
-            Assert.Equal(new[] { "A3", "A4" }, queue.Select(c => c.ReferenceId));
+            List<string> queue = CampaignRunService.Queue(new[] { C("A0"), C("A1"), C("A2"), C("A3"), C("A4"), C("A5") }, handled);
+
+            Assert.Equal(new[] { "A0", "A3", "A5" }, queue);
         }
 
         [Fact]
         public void Anyone_this_run_already_logged_is_never_sent_again()
         {
-            // A batch cut short by a restart: A3 was sent (logged) but the cursor did not move past A2.
+            // A batch cut short by a restart: A3 was sent (logged) though the batch did not finish.
             var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a3" };
 
-            List<SidhCandidate> queue = CampaignRunService.Queue(new[] { C("A1"), C("A2"), C("A3"), C("A4") }, handled, "A2");
+            List<string> queue = CampaignRunService.Queue(new[] { C("A1"), C("A2"), C("A3"), C("A4") }, handled);
 
-            Assert.Equal(new[] { "A4" }, queue.Select(c => c.ReferenceId));
+            Assert.Equal(new[] { "A1", "A2", "A4" }, queue);
         }
 
         [Fact]

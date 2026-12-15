@@ -358,6 +358,9 @@ builder.Services.AddSidhAccessPolicies();
 
 builder.Services.AddControllers();
 
+// JSON responses are sent compressed (ResponseCompression:Enabled); sign-in and token responses never are.
+builder.Services.AddSidhResponseCompression(builder.Configuration);
+
 // Server-side validation (assessment finding 8, "Poor Input Field Validation").
 // [ApiController] already rejects a request whose DataAnnotations fail, but it
 // answers with a ProblemDetails document — a different shape from every other
@@ -522,6 +525,9 @@ if (app.Configuration.GetValue<bool>("Providers:EncryptExistingOnStartup"))
 // sees the real client address rather than Azure's front end.
 app.UseForwardedHeaders();
 
+// Compresses JSON responses (except those carrying secrets); before anything that writes a response.
+app.UseSidhResponseCompression(app.Configuration);
+
 // Global safety net: registered right after, so it wraps every other middleware.
 // Any exception that isn't already caught (by a controller/service) lands
 // here — logged with full context instead of surfacing as a bare, empty 500,
@@ -534,6 +540,17 @@ app.UseExceptionHandler(errorApp =>
     errorApp.Run(async context =>
     {
         var feature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
+
+        // Just after a restart the candidate list is still being read (a minute or two): a plain "try again shortly".
+        if (feature?.Error is CandidatesLoadingException loading)
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            context.Response.Headers.RetryAfter = "60";
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { success = false, message = loading.Message, data = (object?)null });
+            return;
+        }
+
         if (feature is not null)
         {
             app.Logger.LogError(

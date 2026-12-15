@@ -160,6 +160,13 @@ namespace SIDH_Api.Services
                 return await ExecuteWithAudienceAsync(campaign, request, userId, cancellationToken);
             }
 
+            // An SMS campaign's whole audience is sent by the background run (api/campaigns/{id}/runs), which applies
+            // the target states and languages. Here "nobody chosen" would mean the first candidates of the whole country.
+            if (Is(channel, CampaignChannel.Sms) && request.ReferenceIds is not { Count: > 0 })
+            {
+                return ServiceResult<CampaignExecutionResult>.Fail(SmsService.NoSelectionMessage, StatusCodes.Status400BadRequest);
+            }
+
             // --- Resolve the target reference ids: the operator's selection, or all
             // candidates from SIDH when none were supplied.
             List<string> targetRefs;
@@ -263,6 +270,11 @@ namespace SIDH_Api.Services
             try
             {
                 audience = await _audience.ResolveAsync(campaign, request, cancellationToken);
+            }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                return ServiceResult<CampaignExecutionResult>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
             }
             catch (Exception ex)
             {
@@ -433,6 +445,11 @@ namespace SIDH_Api.Services
             try
             {
                 allCandidates = await _sidh.GetCandidatesAsync(cancellationToken);
+            }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
             }
             catch (Exception ex)
             {

@@ -160,6 +160,11 @@ namespace SIDH_Api.Services
 
                 return ServiceResult<CampaignCandidateCount>.Ok(new CampaignCandidateCount { CampaignId = campaignId, StateIds = stateIds, InStates = count });
             }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                return ServiceResult<CampaignCandidateCount>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "SIDH candidate count failed for campaign {CampaignId}.", campaignId);
@@ -187,6 +192,11 @@ namespace SIDH_Api.Services
                 // Without the earlier campaigns' non-responders: that is a read of every open row of every other
                 // campaign, and the list needs it only for the rows it shows (below).
                 resolved = await ResolveCoreAsync(campaign, null, cancellationToken, loadPending: false);
+            }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                return ServiceResult<CampaignCandidatePage>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
             }
             catch (Exception ex)
             {
@@ -268,6 +278,11 @@ namespace SIDH_Api.Services
                 try
                 {
                     resolved = await ResolveCoreAsync(campaign, narrowed.Count > 0 ? narrowed : null, cancellationToken);
+                }
+                catch (CandidatesLoadingException ex)
+                {
+                    // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                    return ServiceResult<HeldBackPage>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
                 }
                 catch (Exception ex)
                 {
@@ -354,6 +369,11 @@ namespace SIDH_Api.Services
             try
             {
                 resolved = await ResolveCoreAsync(campaign, request.ReferenceIds, cancellationToken);
+            }
+            catch (CandidatesLoadingException ex)
+            {
+                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
+                return ServiceResult<CampaignPushPreview>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
             }
             catch (Exception ex)
             {

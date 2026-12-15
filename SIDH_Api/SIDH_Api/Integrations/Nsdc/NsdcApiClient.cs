@@ -65,8 +65,10 @@ namespace SIDH_Api.Integrations.Nsdc
         /// <summary>
         /// Fetches and decrypts one page of one scheme (page numbers start at 1): every state, or only the candidates whose
         /// own state (canState) is <paramref name="state"/>, as NSDC spells it (for example "UTTARAKHAND"). One state per call.
+        /// With <paramref name="fromDate"/> and <paramref name="toDate"/>, only certificates issued in those dates (inclusive).
         /// </summary>
-        Task<NsdcPage> FetchPageAsync(string scheme, string? state, int page, CancellationToken cancellationToken = default);
+        Task<NsdcPage> FetchPageAsync(
+            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, CancellationToken cancellationToken = default);
     }
 
     /// <summary>
@@ -74,7 +76,8 @@ namespace SIDH_Api.Integrations.Nsdc
     /// A 200 response is { success, statusCode, message, encryptedData, iv }: encryptedData and iv are hex, the cipher is
     /// AES-256-CBC with PKCS7 padding, and the key is the UTF-8 bytes of the 32-character key. It decrypts to
     /// { data: [...], pagination: { page, pageSize, totalRecords, totalPages } }. Errors come back as plain JSON.
-    /// No date filter is sent: the sync always reads everything, which the API serves faster.
+    /// The full and state syncs send no date filter (they read everything); "Sync by date" sends fromDate and toDate
+    /// (yyyy-MM-dd, the certificate issue date).
     /// </summary>
     public sealed class NsdcApiClient : INsdcApiClient
     {
@@ -87,10 +90,16 @@ namespace SIDH_Api.Integrations.Nsdc
             _settings = settings;
         }
 
-        public async Task<NsdcPage> FetchPageAsync(string scheme, string? state, int page, CancellationToken cancellationToken = default)
+        public async Task<NsdcPage> FetchPageAsync(
+            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, CancellationToken cancellationToken = default)
         {
-            // How the call is named in messages: "SP page 3", or "SP UTTARAKHAND page 3".
+            // How the call is named in messages: "SP page 3", "SP UTTARAKHAND page 3", "SP 2026-11-01 to 2026-12-15 page 3".
+            bool dated = fromDate is not null && toDate is not null;
             string label = string.IsNullOrWhiteSpace(state) ? scheme : $"{scheme} {state.Trim()}";
+            if (dated)
+            {
+                label += $" {Iso(fromDate!.Value)} to {Iso(toDate!.Value)}";
+            }
 
             // Read on every call, so changed keys are used without a restart.
             NsdcApiSettings settings = _settings.CurrentValue;
@@ -100,9 +109,21 @@ namespace SIDH_Api.Integrations.Nsdc
             }
 
             int pageSize = Math.Clamp(settings.PageSize, 1, 500);
-            string body = string.IsNullOrWhiteSpace(state)
-                ? JsonSerializer.Serialize(new { scheme, page, pageSize })
-                : JsonSerializer.Serialize(new { scheme, state = state.Trim(), page, pageSize });
+            var fields = new Dictionary<string, object> { ["scheme"] = scheme };
+            if (!string.IsNullOrWhiteSpace(state))
+            {
+                fields["state"] = state.Trim();
+            }
+
+            if (dated)
+            {
+                fields["fromDate"] = Iso(fromDate!.Value);
+                fields["toDate"] = Iso(toDate!.Value);
+            }
+
+            fields["page"] = page;
+            fields["pageSize"] = pageSize;
+            string body = JsonSerializer.Serialize(fields);
 
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.Url!.Trim())
             {
@@ -227,6 +248,9 @@ namespace SIDH_Api.Integrations.Nsdc
                 throw new NsdcApiException("Could not decrypt the NSDC API response. Check NsdcApi:AesKey; NSDC may have changed it.", false, ex);
             }
         }
+
+        /// <summary>A date as the API expects it: yyyy-MM-dd.</summary>
+        private static string Iso(DateOnly date) => date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
         private static NsdcRecord ReadRecord(JsonElement item) => new()
         {

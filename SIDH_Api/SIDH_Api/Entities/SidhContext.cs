@@ -349,6 +349,8 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.Schemes).HasMaxLength(50);
             entity.Property(e => e.Error).HasMaxLength(2000);
             entity.Property(e => e.States).HasMaxLength(4000);
+            entity.Property(e => e.FromDate).HasColumnType("date");
+            entity.Property(e => e.ToDate).HasColumnType("date");
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
             // At most one queued and one running sync, even with more than one API server.
             entity.HasIndex(e => e.Status, "UX_NsdcSyncRuns_OneOpen")

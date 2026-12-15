@@ -186,6 +186,11 @@ namespace SIDH_Api.Services
                 : ServiceResult<SmsLogResponse>.Ok(dto, "SMS submitted successfully.");
         }
 
+        /// <summary>Why an SMS send with no candidates chosen is refused.</summary>
+        public const string NoSelectionMessage =
+            "Choose the candidates to send to. To send to the campaign's whole audience, use Send SMS on the campaign page: "
+            + "it applies the campaign's target states and languages and sends in the background.";
+
         public async Task<ServiceResult<SmsBulkSendResult>> SendBulkAsync(
             SendBulkSmsRequest request, int userId, CancellationToken cancellationToken = default)
         {
@@ -209,29 +214,19 @@ namespace SIDH_Api.Services
                     CampaignStatus.SendBlockedMessage(bulkCampaign.Status), StatusCodes.Status409Conflict);
             }
 
-            // Target the operator's selection, or every SIDH candidate when none were chosen.
-            List<string> targetRefs;
-            if (request.ReferenceIds is { Count: > 0 })
+            // Only the operator's own selection. "Nobody chosen" used to mean the first 1,000 candidates of the whole
+            // country, before the campaign's target states and languages were applied; sending to a campaign's whole
+            // audience goes through the campaign page's Send SMS (a background run that applies the targeting).
+            if (request.ReferenceIds is not { Count: > 0 })
             {
-                targetRefs = request.ReferenceIds
-                    .Where(r => !string.IsNullOrWhiteSpace(r))
-                    .Select(r => r.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                return ServiceResult<SmsBulkSendResult>.Fail(NoSelectionMessage, StatusCodes.Status400BadRequest);
             }
-            else
-            {
-                try
-                {
-                    IReadOnlyList<SidhCandidate> all = await _sidh.GetCandidatesAsync(cancellationToken);
-                    targetRefs = all.Select(c => c.ReferenceId).ToList();
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "SIDH candidate fetch failed for bulk SMS on campaign {CampaignId}.", request.CampaignId);
-                    return ServiceResult<SmsBulkSendResult>.Fail("Could not fetch candidates from SIDH.", StatusCodes.Status502BadGateway);
-                }
-            }
+
+            List<string> targetRefs = request.ReferenceIds
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Select(r => r.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             // Do-not-contact list: people who asked not to be sent SMS are dropped before anything is sent.
             HashSet<string> optedOut = await _suppressions.GetSuppressedAsync(SuppressionChannel.Sms, cancellationToken);

@@ -44,7 +44,10 @@ public partial class CampaignRun
     /// </summary>
     public long StartLogId { get; set; }
 
-    /// <summary>The last reference ID of the last finished batch (candidates are sent in reference ID order).</summary>
+    /// <summary>
+    /// The last reference ID of the last finished batch (candidates are sent in reference ID order). For information
+    /// only: a resumed run sends to everyone in the audience it has no SMS log for, wherever they sort.
+    /// </summary>
     public string? LastReferenceId { get; set; }
 
     /// <summary>The operator's choices (selection, re-included candidates) as JSON, so a resumed run sends to the same people.</summary>
