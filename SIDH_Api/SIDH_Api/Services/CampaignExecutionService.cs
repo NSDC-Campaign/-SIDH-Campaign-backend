@@ -30,6 +30,7 @@ namespace SIDH_Api.Services
         private readonly IIvrsService _ivrs;
         private readonly ISmsTemplateService _smsTemplates;
         private readonly IStateService _states;
+        private readonly ICampaignSkipService _skips;
         private readonly ITemplateRenderer _renderer;
         private readonly ICampaignRecipientService _recipients;
         private readonly IFormLinkProtector _links;
@@ -50,6 +51,7 @@ namespace SIDH_Api.Services
             IIvrsService ivrs,
             ISmsTemplateService smsTemplates,
             IStateService states,
+            ICampaignSkipService skips,
             ITemplateRenderer renderer,
             ICampaignRecipientService recipients,
             IFormLinkProtector links,
@@ -69,6 +71,7 @@ namespace SIDH_Api.Services
             _ivrs = ivrs;
             _smsTemplates = smsTemplates;
             _states = states;
+            _skips = skips;
             _renderer = renderer;
             _recipients = recipients;
             _links = links;
@@ -588,23 +591,39 @@ namespace SIDH_Api.Services
                 .ToList();
 
             result.TotalCandidates = targets.Count;
-
-            foreach (SidhCandidate candidate in targets)
+            var skipped = new List<SkipEntry>();
+            try
             {
-                SmsSendOutcome outcome = await _smsSender.SendAsync(plan, candidate, request.ProviderId, userId, cancellationToken);
+                await SendAllAsync();
+            }
+            finally
+            {
+                await _skips.RecordAsync(campaign.CampaignId, campaign.Channel, skipped, CancellationToken.None);
+            }
 
-                // The gateway refused for a reason every following message would hit too (key, credit, template): stop
-                // here rather than fail the rest one by one. A later run of the campaign continues with those not sent.
-                if (outcome.Kind == SmsSendOutcomeKind.Halted)
+            async Task SendAllAsync()
+            {
+                foreach (SidhCandidate candidate in targets)
                 {
-                    result.Failed++;
-                    result.StoppedReason = outcome.Reason;
-                    _logger.LogError("Campaign {CampaignId}: SMS sending stopped after {Done} of {Total}: {Reason}",
-                        campaign.CampaignId, result.Sent + result.Failed, targets.Count, outcome.Reason);
-                    return;
-                }
+                    SmsSendOutcome outcome = await _smsSender.SendAsync(plan, candidate, request.ProviderId, userId, cancellationToken);
+                    if (outcome.Kind != SmsSendOutcomeKind.Sent)
+                    {
+                        skipped.Add(new SkipEntry(candidate.ReferenceId, outcome.Skip ?? SkipReason.NotSent, outcome.Reason, candidate.StateId));
+                    }
 
-                Tally(result, outcome.Kind == SmsSendOutcomeKind.Sent);
+                    // The gateway refused for a reason every following message would hit too (key, credit, template): stop
+                    // here rather than fail the rest one by one. A later run of the campaign continues with those not sent.
+                    if (outcome.Kind == SmsSendOutcomeKind.Halted)
+                    {
+                        result.Failed++;
+                        result.StoppedReason = outcome.Reason;
+                        _logger.LogError("Campaign {CampaignId}: SMS sending stopped after {Done} of {Total}: {Reason}",
+                            campaign.CampaignId, result.Sent + result.Failed, targets.Count, outcome.Reason);
+                        return;
+                    }
+
+                    Tally(result, outcome.Kind == SmsSendOutcomeKind.Sent);
+                }
             }
         }
 

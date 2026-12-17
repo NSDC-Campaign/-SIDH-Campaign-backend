@@ -2,7 +2,8 @@ namespace SIDH_Api.Integrations.Nsdc
 {
     /// <summary>
     /// The NSDC PMKVY Certified Candidates API (bound from the "NsdcApi" section). The sync copies every record into
-    /// dbo.NsdcCandidates once a quarter (and whenever "Sync now" is pressed); the app then reads candidates from that
+    /// dbo.NsdcCandidates twice a year, fetches the previous day's certificates every night (both only while "Automatic
+    /// sync" is on), and syncs whenever a sync button is pressed; the app then reads candidates from that
     /// table (Sidh:Source = "Nsdc").
     ///
     /// Url, SecretKey and AesKey are secrets held by NSDC. They are never kept in appsettings or in git: set them as
@@ -35,14 +36,24 @@ namespace SIDH_Api.Integrations.Nsdc
         /// </summary>
         public bool ScheduleEnabled { get; set; } = true;
 
-        /// <summary>The months in which the scheduled sync runs (1 = January). Default: once a quarter.</summary>
-        public int[] ScheduleMonths { get; set; } = { 1, 4, 7, 10 };
+        /// <summary>The months in which the scheduled full sync runs (1 = January). Default: twice a year, January and July.</summary>
+        public int[] ScheduleMonths { get; set; } = { 1, 7 };
 
         /// <summary>The day of those months (1 to 31; a day the month does not have means its last day).</summary>
         public int ScheduleDay { get; set; } = 1;
 
         /// <summary>Indian time (HH:mm) at which the scheduled sync starts.</summary>
         public string ScheduleAtIst { get; set; } = "02:00";
+
+        /// <summary>
+        /// The daily sync: every night it fetches the certificates issued the day before (Indian date), for every scheme and
+        /// state, so new candidates arrive the next morning. Like the full sync, it runs only while "Automatic sync" is on.
+        /// A daily sync the app missed is not made up later: use "Sync by date" for those days.
+        /// </summary>
+        public bool DailyEnabled { get; set; } = true;
+
+        /// <summary>Indian time (HH:mm) at which the daily sync starts.</summary>
+        public string DailyAtIst { get; set; } = "02:00";
 
         /// <summary>
         /// A scheduled sync the app missed (it was stopped at the time) still starts when the app is back, if it is no
@@ -112,6 +123,10 @@ namespace SIDH_Api.Integrations.Nsdc
         /// <summary>The scheduled start time; 02:00 when the setting cannot be read.</summary>
         public TimeOnly ScheduleAt() =>
             TimeOnly.TryParse(ScheduleAtIst, System.Globalization.CultureInfo.InvariantCulture, out TimeOnly t) ? t : new TimeOnly(2, 0);
+
+        /// <summary>The daily start time; 02:00 when the setting cannot be read.</summary>
+        public TimeOnly DailyAt() =>
+            TimeOnly.TryParse(DailyAtIst, System.Globalization.CultureInfo.InvariantCulture, out TimeOnly t) ? t : new TimeOnly(2, 0);
 
         /// <summary>The schedule in words, for the status page: "1 Jan, Apr, Jul, Oct at 02:00".</summary>
         public string ScheduleText()

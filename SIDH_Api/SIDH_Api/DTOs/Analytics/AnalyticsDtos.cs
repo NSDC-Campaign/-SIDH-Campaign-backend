@@ -37,6 +37,9 @@ namespace SIDH_Api.DTOs.Analytics
         public List<AnalyticsCampaignRow> TopCampaigns { get; set; } = new();
         public List<AnalyticsNamedCount> CallOutcomes { get; set; } = new();
 
+        /// <summary>Candidates the campaigns in view meant to contact (SMS, dialer) but did not, by reason, still not reached.</summary>
+        public List<AnalyticsNamedCount> Skipped { get; set; } = new();
+
         /// <summary>Null when no agent-calling campaign is in view.</summary>
         public AnalyticsAgentCalling? AgentCalling { get; set; }
 

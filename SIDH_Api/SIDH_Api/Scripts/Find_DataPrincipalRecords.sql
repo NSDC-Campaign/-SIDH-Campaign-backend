@@ -22,6 +22,7 @@ UNION ALL SELECT 'WhatsAppLogs', COUNT(*) FROM WhatsAppLogs WHERE ReferenceId = 
 UNION ALL SELECT 'IVRSLogs', COUNT(*) FROM IVRSLogs WHERE ReferenceId = @Ref
 UNION ALL SELECT 'DialerCalls (agents'' calls)', COUNT(*) FROM DialerCalls WHERE ReferenceId = @Ref
 UNION ALL SELECT 'NumberFlags (number marked wrong)', COUNT(*) FROM NumberFlags WHERE ReferenceId = @Ref
+UNION ALL SELECT 'CampaignSkips (campaigns that skipped them, and why)', COUNT(*) FROM CampaignSkips WHERE ReferenceId = @Ref
 UNION ALL SELECT 'ConsentRecords', COUNT(*) FROM ConsentRecords WHERE ReferenceId = @Ref
 UNION ALL SELECT 'AuditLogs (entity id mentions the reference)', COUNT(*) FROM AuditLogs WHERE EntityId LIKE N'%' + @Ref + N'%';
 

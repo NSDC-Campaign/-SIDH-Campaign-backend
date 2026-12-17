@@ -68,6 +68,22 @@ namespace SIDH_Api.Interfaces
         /// <summary>Held back because their number is flagged as wrong.</summary>
         public int ExcludedWrongNumber { get; init; }
 
+        /// <summary>The people counted in <see cref="OptedOut"/> who are otherwise in this audience (for the skipped list).</summary>
+        public List<SidhCandidate> OptedOutPeople { get; init; } = new();
+
+        /// <summary>The people held back because they did not answer an earlier campaign.</summary>
+        public List<SidhCandidate> HeldBackPending { get; init; } = new();
+
+        /// <summary>The people held back because their number is flagged as wrong.</summary>
+        public List<SidhCandidate> HeldBackWrongNumber { get; init; } = new();
+
+        /// <summary>Everyone this audience leaves out on purpose, with the reason, for the campaign's Skipped list.</summary>
+        public List<SkipEntry> SkippedEntries() =>
+            OptedOutPeople.Select(c => new SkipEntry(c.ReferenceId, Helpers.SkipReason.OptedOut, null, c.StateId))
+                .Concat(HeldBackWrongNumber.Select(c => new SkipEntry(c.ReferenceId, Helpers.SkipReason.WrongNumber, null, c.StateId)))
+                .Concat(HeldBackPending.Select(c => new SkipEntry(c.ReferenceId, Helpers.SkipReason.HeldBack, null, c.StateId)))
+                .ToList();
+
         /// <summary>
         /// Why nothing would be sent, when <see cref="Targets"/> is empty. The verb
         /// ("push" / "send") is the channel's own word for contacting someone.

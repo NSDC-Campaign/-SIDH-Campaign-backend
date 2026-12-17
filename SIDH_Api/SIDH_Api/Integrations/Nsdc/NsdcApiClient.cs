@@ -157,7 +157,7 @@ namespace SIDH_Api.Integrations.Nsdc
                 {
                     int code = (int)response.StatusCode;
                     throw new NsdcApiException(
-                        $"The NSDC API answered {code} for {label} page {page}: {ErrorMessage(text)}",
+                        $"The NSDC API answered {code} for {label} page {page}: {ErrorMessage(text, response)}",
                         retryable: code >= 500 || code == 429 || code == 408);
                 }
 
@@ -341,5 +341,40 @@ namespace SIDH_Api.Integrations.Nsdc
 
             return "no message";
         }
+
+        /// <summary>
+        /// An error answer in words. NSDC's API answers errors in JSON with a "message"; anything else (an empty reply, or
+        /// an HTML page from a firewall or load balancer in front of the API, as with a 403 from "awselb/2.0") is
+        /// described by the server that sent it and the page title, so it is clear the API itself never saw the call.
+        /// </summary>
+        public static string ErrorMessage(string body, HttpResponseMessage response)
+        {
+            string message = ErrorMessage(body);
+            if (message != "no message")
+            {
+                return message;
+            }
+
+            string server = string.Join(" ", response.Headers.Server.Select(s => s.ToString())).Trim();
+            string? type = response.Content.Headers.ContentType?.MediaType;
+            string reply = string.IsNullOrWhiteSpace(body)
+                ? "an empty reply"
+                : HtmlTitle(body) is string title ? $"an HTML page \"{title}\"" : $"a {type ?? "non-JSON"} reply";
+            string from = server.Length > 0 ? $" from server \"{Cut(server, 60)}\"" : "";
+            string meaning = (int)response.StatusCode is >= 400 and < 500
+                ? "The API itself did not answer: a firewall or load balancer in front of it refused the call (for example because of this server's IP address)."
+                : "The API itself did not answer: a load balancer in front of it did, so NSDC's API may be down or overloaded.";
+            return $"no message; {reply}{from}. {meaning}";
+        }
+
+        /// <summary>The text of an HTML page's &lt;title&gt;, shortened; null when there is none.</summary>
+        private static string? HtmlTitle(string body)
+        {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(
+                body, "<title>\\s*([^<]{1,200}?)\\s*</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return m.Success ? Cut(m.Groups[1].Value, 80) : null;
+        }
+
+        private static string Cut(string text, int max) => text.Length > max ? text[..max] : text;
     }
 }

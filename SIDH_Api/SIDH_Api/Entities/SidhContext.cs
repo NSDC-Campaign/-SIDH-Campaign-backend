@@ -69,6 +69,8 @@ public partial class SidhContext : DbContext
 
     public virtual DbSet<CampaignRun> CampaignRuns { get; set; }
 
+    public virtual DbSet<CampaignSkip> CampaignSkips { get; set; }
+
     public virtual DbSet<SmsTemplateMaster> SmsTemplateMasters { get; set; }
 
     public virtual DbSet<SmsTemplateLanguage> SmsTemplateLanguages { get; set; }
@@ -291,6 +293,19 @@ public partial class SidhContext : DbContext
                 .HasForeignKey(d => d.CampaignId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("FK_CampaignRuns_Campaign");
+        });
+
+        // Scripts/2026-12-16_CampaignSkips.sql.
+        modelBuilder.Entity<CampaignSkip>(entity =>
+        {
+            entity.HasKey(e => e.CampaignSkipId);
+            entity.ToTable("CampaignSkips");
+            entity.Property(e => e.ReferenceId).HasMaxLength(100);
+            entity.Property(e => e.Channel).HasMaxLength(30);
+            entity.Property(e => e.Reason).HasMaxLength(30);
+            entity.Property(e => e.Detail).HasMaxLength(300);
+            entity.HasIndex(e => new { e.CampaignId, e.ReferenceId }, "UX_CampaignSkips_Campaign_Reference").IsUnique();
+            entity.HasIndex(e => new { e.CampaignId, e.Reason }, "IX_CampaignSkips_Campaign_Reason");
         });
 
         modelBuilder.Entity<CandidateImport>(entity =>

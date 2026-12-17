@@ -66,9 +66,9 @@ namespace SIDH_Api.Services
             var wrongNumberOptedIn = Clean(request.IncludeWrongNumberReferenceIds);
 
             var targets = new List<SidhCandidate>();
-            int excludedPending = 0;
+            var heldBackPending = new List<SidhCandidate>();
+            var heldBackWrongNumber = new List<SidhCandidate>();
             int excludedAlreadySent = 0;
-            int excludedWrongNumber = 0;
             foreach (SidhCandidate candidate in resolved.All)
             {
                 // The preview lists each candidate in one group, wrong number first; the same order decides here, so
@@ -81,7 +81,7 @@ namespace SIDH_Api.Services
                     }
                     else
                     {
-                        excludedWrongNumber++;
+                        heldBackWrongNumber.Add(candidate);
                     }
 
                     continue;
@@ -97,7 +97,7 @@ namespace SIDH_Api.Services
                 // "Include all" lets the whole non-responder group through without listing it.
                 if (resolved.Pending.ContainsKey(candidate.ReferenceId) && !request.IncludeAllPending && !optedIn.Contains(candidate.ReferenceId))
                 {
-                    excludedPending++;
+                    heldBackPending.Add(candidate);
                     continue;
                 }
 
@@ -115,9 +115,12 @@ namespace SIDH_Api.Services
                 WrongNumber = resolved.WrongNumber,
                 Series = resolved.Series,
                 Targets = targets,
-                ExcludedPending = excludedPending,
+                ExcludedPending = heldBackPending.Count,
                 ExcludedAlreadySent = excludedAlreadySent,
-                ExcludedWrongNumber = excludedWrongNumber,
+                ExcludedWrongNumber = heldBackWrongNumber.Count,
+                OptedOutPeople = resolved.OptedOutPeople,
+                HeldBackPending = heldBackPending,
+                HeldBackWrongNumber = heldBackWrongNumber,
             };
         }
 
@@ -477,6 +480,9 @@ namespace SIDH_Api.Services
 
             public int OptedOut { get; init; }
 
+            /// <summary>Opted-out people who would otherwise be in this audience (same series rule and manual pick).</summary>
+            public List<SidhCandidate> OptedOutPeople { get; init; } = new();
+
             public Dictionary<string, NumberFlagInfo> WrongNumber { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
             public CampaignSeriesSummary? Series { get; init; }
@@ -547,6 +553,11 @@ namespace SIDH_Api.Services
             int excludedOptedOut = inStates.Count(c => optedOutIds.Contains(c.ReferenceId));
             query = query.Where(c => !optedOutIds.Contains(c.ReferenceId));
 
+            // The series rule and the manual pick, kept so the opted-out people can be put through them too: only those
+            // who would otherwise have been contacted count as skipped.
+            Func<SidhCandidate, bool> inSeries = _ => true;
+            Func<SidhCandidate, bool> inPick = _ => true;
+
             // --- Follow-up series. Who was contacted and who answered comes from
             // CampaignRecipients — rows frozen in our database when each campaign
             // went out — so the funnel is unaffected by SIDH's population changing
@@ -584,6 +595,10 @@ namespace SIDH_Api.Services
                 bool wantResponders = string.Equals(
                     audienceMode, Helpers.CampaignAudience.Responders, StringComparison.OrdinalIgnoreCase);
 
+                inSeries = wantResponders
+                    ? c => responded.Contains(c.ReferenceId)
+                    : c => !responded.Contains(c.ReferenceId)
+                           && (campaign.IncludeNewCandidates || contacted.Contains(c.ReferenceId));
                 query = wantResponders
                     ? query.Where(c => responded.Contains(c.ReferenceId))
                     // Never answered anywhere in the series. Candidates the series has
@@ -630,12 +645,17 @@ namespace SIDH_Api.Services
             if (referenceIds is { Count: > 0 })
             {
                 var picked = Clean(referenceIds);
+                inPick = c => picked.Contains(c.ReferenceId);
                 query = query.Where(c => picked.Contains(c.ReferenceId));
             }
 
             // The whole audience: no cap here. Each send caps what it contacts in one go (a dialer push sends at most
             // a chunk per call, WhatsApp its own limit), and the preview caps the names it returns.
             List<SidhCandidate> targets = query.ToList();
+
+            List<SidhCandidate> optedOutPeople = inStates
+                .Where(c => optedOutIds.Contains(c.ReferenceId) && !respondedHere.Contains(c.ReferenceId) && inSeries(c) && inPick(c))
+                .ToList();
 
             // Of those still in scope, which this campaign has already reached.
             var alreadySent = targets
@@ -661,6 +681,7 @@ namespace SIDH_Api.Services
                     AlreadySent = alreadySent,
                     RespondedHere = excludedResponded,
                     OptedOut = excludedOptedOut,
+                    OptedOutPeople = optedOutPeople,
                     WrongNumber = wrongNumber,
                     Series = series,
                 };
@@ -680,6 +701,7 @@ namespace SIDH_Api.Services
                 AlreadySent = alreadySent,
                 RespondedHere = excludedResponded,
                 OptedOut = excludedOptedOut,
+                OptedOutPeople = optedOutPeople,
                 WrongNumber = wrongNumber,
             };
         }

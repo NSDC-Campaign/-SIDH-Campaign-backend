@@ -27,8 +27,17 @@ namespace SIDH_Api.DTOs.Nsdc
         /// <summary>When automatic sync was turned on (UTC), while it is on.</summary>
         public DateTime? AutoSyncSinceUtc { get; set; }
 
-        /// <summary>When the next scheduled sync is due (UTC), when the schedule and automatic sync are on.</summary>
+        /// <summary>When the next scheduled full sync is due (UTC), when the schedule and automatic sync are on.</summary>
         public DateTime? NextScheduledUtc { get; set; }
+
+        /// <summary>Whether the nightly sync of the previous day's certificates is set up (NsdcApi:DailyEnabled).</summary>
+        public bool DailyEnabled { get; set; }
+
+        /// <summary>Indian time (HH:mm) of the daily sync.</summary>
+        public string DailyAtIst { get; set; } = "";
+
+        /// <summary>When the next daily sync is due (UTC), when it and automatic sync are on.</summary>
+        public DateTime? NextDailyUtc { get; set; }
 
         public int Rows { get; set; }
 

@@ -27,8 +27,12 @@ namespace SIDH_Api.Services
 
     public static class NsdcSyncTrigger
     {
+        /// <summary>The scheduled full sync (twice a year).</summary>
         public const string Schedule = "Schedule";
         public const string Manual = "Manual";
+
+        /// <summary>The nightly sync of the previous day's certificates.</summary>
+        public const string Daily = "Daily";
     }
 
     /// <summary>When the scheduled sync is due. Pure functions, so the rules can be tested without a clock or a database.</summary>
@@ -86,7 +90,7 @@ namespace SIDH_Api.Services
         /// </summary>
         public static bool ShouldStart(
             DateTime utcNow, DateTime? lastStartUtc, IReadOnlyCollection<NsdcSyncRun> runsSinceStart,
-            int retryAfterMinutes, int maxAttempts, int catchUpDays)
+            int retryAfterMinutes, int maxAttempts, int catchUpDays, string trigger = NsdcSyncTrigger.Schedule)
         {
             if (lastStartUtc is not DateTime start)
             {
@@ -98,7 +102,7 @@ namespace SIDH_Api.Services
                 return false;
             }
 
-            int attempts = runsSinceStart.Count(r => r.Trigger == NsdcSyncTrigger.Schedule);
+            int attempts = runsSinceStart.Count(r => r.Trigger == trigger);
             if (attempts >= Math.Max(1, maxAttempts))
             {
                 return false;
@@ -112,6 +116,31 @@ namespace SIDH_Api.Services
             DateTime? lastFailure = runsSinceStart.Where(r => r.Status == NsdcSyncStatus.Failed).Max(r => (DateTime?)(r.FinishedAt ?? r.CreatedAt));
             return lastFailure is null || utcNow - lastFailure.Value >= TimeSpan.FromMinutes(Math.Max(1, retryAfterMinutes));
         }
+
+        /// <summary>The latest daily start (UTC) at or before now: today at that Indian time, or yesterday's if not yet reached.</summary>
+        public static DateTime LastDailyStartUtc(DateTime utcNow, TimeOnly atIst)
+        {
+            DateTime todayIst = (utcNow + IstOffset).Date;
+            DateTime start = todayIst + atIst.ToTimeSpan() - IstOffset;
+            return start <= utcNow ? start : start.AddDays(-1);
+        }
+
+        /// <summary>The next daily start (UTC) after now.</summary>
+        public static DateTime NextDailyStartUtc(DateTime utcNow, TimeOnly atIst) => LastDailyStartUtc(utcNow, atIst).AddDays(1);
+
+        /// <summary>The certificate date a daily sync fetches: the Indian day before the day it starts.</summary>
+        public static DateOnly DailyDate(DateTime dailyStartUtc) =>
+            DateOnly.FromDateTime(dailyStartUtc + IstOffset).AddDays(-1);
+
+        /// <summary>
+        /// Whether a run since the daily start already does the daily sync's work for <paramref name="day"/>: a full sync
+        /// (every state, every date) that has not failed, or a sync of every state whose dates include that day.
+        /// </summary>
+        public static bool CoversDay(NsdcSyncRun run, DateOnly day) =>
+            run.States is null
+            && (run.FromDate is null
+                ? run.Status != NsdcSyncStatus.Failed
+                : run.FromDate <= day && run.ToDate >= day);
 
         /// <summary>
         /// The on-screen "Automatic sync" switch: a scheduled date counts only when the switch is on and was turned on
@@ -370,34 +399,21 @@ namespace SIDH_Api.Services
                 return null;
             }
 
-            if (NsdcSyncSchedule.LastStartUtc(now, settings.CleanMonths(), settings.ScheduleDay, settings.ScheduleAt()) is not DateTime start)
-            {
-                return null;
-            }
-
             // Off until a user turns on "Automatic sync" on the sync page; when off, failed scheduled syncs are not retried either.
-            if (!NsdcSyncSchedule.AutoSyncAllows(await ReadAutoSyncSinceAsync(cancellationToken), start))
+            DateTime? autoSince = await ReadAutoSyncSinceAsync(cancellationToken);
+            if (autoSince is null)
             {
                 return null;
             }
 
-            // Only full syncs count: a sync of some states or of some dates does not stand in for the scheduled sync.
-            List<NsdcSyncRun> sinceStart = await _db.NsdcSyncRuns.AsNoTracking()
-                .Where(r => r.CreatedAt >= start && r.States == null && r.FromDate == null)
-                .ToListAsync(cancellationToken);
-            if (!NsdcSyncSchedule.ShouldStart(now, start, sinceStart, settings.RetryAfterMinutes, settings.MaxAttempts, settings.CatchUpDays))
+            // The full sync first: on its dates it also brings in the previous day's certificates, so the daily sync waits.
+            NsdcSyncRun? run = await DueFullSyncAsync(now, settings, autoSince, cancellationToken)
+                ?? await DueDailySyncAsync(now, settings, autoSince, cancellationToken);
+            if (run is null)
             {
                 return null;
             }
 
-            var run = new NsdcSyncRun
-            {
-                Status = NsdcSyncStatus.Running,
-                Trigger = NsdcSyncTrigger.Schedule,
-                CreatedAt = now,
-                StartedAt = now,
-                HeartbeatAt = now,
-            };
             _db.NsdcSyncRuns.Add(run);
             try
             {
@@ -411,6 +427,78 @@ namespace SIDH_Api.Services
             }
 
             return run.Id;
+        }
+
+        /// <summary>The scheduled full sync (twice a year), when it is due now; null otherwise. Not saved yet.</summary>
+        private async Task<NsdcSyncRun?> DueFullSyncAsync(
+            DateTime now, NsdcApiSettings settings, DateTime? autoSince, CancellationToken cancellationToken)
+        {
+            if (NsdcSyncSchedule.LastStartUtc(now, settings.CleanMonths(), settings.ScheduleDay, settings.ScheduleAt()) is not DateTime start
+                || !NsdcSyncSchedule.AutoSyncAllows(autoSince, start))
+            {
+                return null;
+            }
+
+            // Only full syncs count: a sync of some states or of some dates does not stand in for the scheduled sync.
+            List<NsdcSyncRun> sinceStart = await _db.NsdcSyncRuns.AsNoTracking()
+                .Where(r => r.CreatedAt >= start && r.States == null && r.FromDate == null)
+                .ToListAsync(cancellationToken);
+            if (!NsdcSyncSchedule.ShouldStart(now, start, sinceStart, settings.RetryAfterMinutes, settings.MaxAttempts, settings.CatchUpDays))
+            {
+                return null;
+            }
+
+            return new NsdcSyncRun
+            {
+                Status = NsdcSyncStatus.Running,
+                Trigger = NsdcSyncTrigger.Schedule,
+                CreatedAt = now,
+                StartedAt = now,
+                HeartbeatAt = now,
+            };
+        }
+
+        /// <summary>
+        /// The daily sync of the previous day's certificates (every scheme and state), when it is due now; null otherwise.
+        /// It is not needed when a full sync, or a "Sync by date" of every state that includes that day, has run since the
+        /// daily start. A failed one is tried again like the full sync, but only on its own day: a missed day is not made up.
+        /// </summary>
+        private async Task<NsdcSyncRun?> DueDailySyncAsync(
+            DateTime now, NsdcApiSettings settings, DateTime? autoSince, CancellationToken cancellationToken)
+        {
+            if (!settings.DailyEnabled)
+            {
+                return null;
+            }
+
+            DateTime start = NsdcSyncSchedule.LastDailyStartUtc(now, settings.DailyAt());
+            if (!NsdcSyncSchedule.AutoSyncAllows(autoSince, start))
+            {
+                return null;
+            }
+
+            DateOnly day = NsdcSyncSchedule.DailyDate(start);
+            List<NsdcSyncRun> sinceStart = (await _db.NsdcSyncRuns.AsNoTracking()
+                    .Where(r => r.CreatedAt >= start && r.States == null)
+                    .ToListAsync(cancellationToken))
+                .Where(r => NsdcSyncSchedule.CoversDay(r, day))
+                .ToList();
+            if (!NsdcSyncSchedule.ShouldStart(
+                    now, start, sinceStart, settings.RetryAfterMinutes, settings.MaxAttempts, catchUpDays: 1, NsdcSyncTrigger.Daily))
+            {
+                return null;
+            }
+
+            return new NsdcSyncRun
+            {
+                Status = NsdcSyncStatus.Running,
+                Trigger = NsdcSyncTrigger.Daily,
+                CreatedAt = now,
+                StartedAt = now,
+                HeartbeatAt = now,
+                FromDate = day,
+                ToDate = day,
+            };
         }
 
         /// <summary>
@@ -1132,6 +1220,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 UsedByApp = _sidh.UsesNsdc,
                 ScheduleEnabled = settings.ScheduleEnabled,
                 ScheduleText = settings.ScheduleText(),
+                DailyEnabled = settings.DailyEnabled,
+                DailyAtIst = settings.DailyAt().ToString("HH:mm", CultureInfo.InvariantCulture),
                 Schemes = string.Join(", ", settings.CleanSchemes()),
                 IncludeMissingCandidates = settings.IncludeMissingCandidates,
                 Parallel = Math.Clamp(settings.Parallel, 1, 6),
@@ -1144,6 +1234,9 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
             dto.AutoSyncSinceUtc = autoSince;
             dto.NextScheduledUtc = settings.ScheduleEnabled && autoSince is not null
                 ? NsdcSyncSchedule.NextStartUtc(now, settings.CleanMonths(), settings.ScheduleDay, settings.ScheduleAt())
+                : null;
+            dto.NextDailyUtc = settings.ScheduleEnabled && settings.DailyEnabled && autoSince is not null
+                ? NsdcSyncSchedule.NextDailyStartUtc(now, settings.DailyAt())
                 : null;
 
             try

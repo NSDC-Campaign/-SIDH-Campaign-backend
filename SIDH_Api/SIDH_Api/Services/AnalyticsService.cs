@@ -5,6 +5,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Analytics;
+using SIDH_Api.DTOs.Campaigns;
 using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
@@ -37,10 +38,14 @@ namespace SIDH_Api.Services
         private const int NoState = 0;
 
         private readonly SidhContext _db;
+        private readonly ICampaignSkipService? _skips;
+        private readonly ILogger<AnalyticsService>? _logger;
 
-        public AnalyticsService(SidhContext db)
+        public AnalyticsService(SidhContext db, ICampaignSkipService? skips = null, ILogger<AnalyticsService>? logger = null)
         {
             _db = db;
+            _skips = skips;
+            _logger = logger;
         }
 
         /// <summary>One recipient of one campaign and what happened to them.</summary>
@@ -165,6 +170,24 @@ namespace SIDH_Api.Services
             }
 
             response.Agents = await BuildAgentsAsync(ids, cancellationToken);
+
+            // ---- candidates the campaigns in view meant to contact but did not (SMS and the dialer), by reason
+            if (_skips is not null)
+            {
+                try
+                {
+                    CampaignSkipSummary skipped = await _skips.CountByReasonAsync(
+                        viewed.Select(c => c.Id).ToList(), filter.StateIds, cancellationToken);
+                    response.Skipped = skipped.Reasons
+                        .Select(r => new AnalyticsNamedCount { Label = r.Label, Value = r.Count })
+                        .ToList();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // The rest of the page still loads (e.g. before Scripts/2026-12-16_CampaignSkips.sql has run).
+                    _logger?.LogWarning(ex, "Could not count skipped candidates for the analytics page.");
+                }
+            }
 
             // ---- the previous window of the same length, for the change figures
             if (filter.From is { } from && filter.To is { } to)

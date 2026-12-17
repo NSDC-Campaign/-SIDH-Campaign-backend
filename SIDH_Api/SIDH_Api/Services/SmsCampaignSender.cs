@@ -32,7 +32,8 @@ namespace SIDH_Api.Services
         Halted,
     }
 
-    public sealed record SmsSendOutcome(SmsSendOutcomeKind Kind, string? Reason = null);
+    /// <param name="Skip">For a message not sent or failed: the Helpers.SkipReason for the campaign's Skipped list.</param>
+    public sealed record SmsSendOutcome(SmsSendOutcomeKind Kind, string? Reason = null, string? Skip = null);
 
     /// <summary>
     /// Sends one campaign SMS to one candidate: their state's language (English when the template has no variant in
@@ -111,7 +112,7 @@ namespace SIDH_Api.Services
             {
                 // No variant for them: the recipient is still recorded (with the language they needed).
                 await _recipients.EnsureRecipientAsync(plan.CampaignId, candidate.ReferenceId, userId, language, cancellationToken);
-                return new SmsSendOutcome(SmsSendOutcomeKind.NotSent, $"The SMS template has no '{language}' or English version.");
+                return new SmsSendOutcome(SmsSendOutcomeKind.NotSent, $"The SMS template has no '{language}' or English version.", SkipReason.NotSent);
             }
 
             // Create/reuse the recipient (secure token) BEFORE rendering {{FormLink}}.
@@ -133,17 +134,35 @@ namespace SIDH_Api.Services
 
             if (send.StatusCode == SmsService.ProviderHaltedStatus)
             {
-                return new SmsSendOutcome(SmsSendOutcomeKind.Halted, send.Message);
+                return new SmsSendOutcome(SmsSendOutcomeKind.Halted, send.Message, SkipReason.SendFailed);
             }
 
             if (!send.Success || send.Data is null)
             {
-                return new SmsSendOutcome(SmsSendOutcomeKind.NotSent, send.Message);
+                return new SmsSendOutcome(SmsSendOutcomeKind.NotSent, send.Message, NotSentReason(candidate, send.Message));
             }
 
             return SmsStatus.IsFailed(send.Data.DeliveryStatus)
-                ? new SmsSendOutcome(SmsSendOutcomeKind.Failed, send.Message)
+                ? new SmsSendOutcome(SmsSendOutcomeKind.Failed, send.Message, SkipReason.SendFailed)
                 : new SmsSendOutcome(SmsSendOutcomeKind.Sent);
+        }
+
+        /// <summary>Why a message was refused before it reached the gateway, in the Skipped list's terms.</summary>
+        public static string NotSentReason(SidhCandidate candidate, string? message)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.MobileNumber))
+            {
+                return SkipReason.NoMobile;
+            }
+
+            if (string.Equals(message, NumberFlagMessages.Blocked, StringComparison.Ordinal))
+            {
+                return SkipReason.WrongNumber;
+            }
+
+            return message?.Contains("asked not to be contacted", StringComparison.OrdinalIgnoreCase) == true
+                ? SkipReason.OptedOut
+                : SkipReason.NotSent;
         }
     }
 }

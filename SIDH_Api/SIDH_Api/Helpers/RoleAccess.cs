@@ -218,6 +218,8 @@ namespace SIDH_Api.Helpers
                 ["Suppressions"] = (AccessPolicies.Reporting, AccessPolicies.CampaignOperations),
                 // Numbers to fix (wrong-number flags): the same split as the do-not-contact list.
                 ["NumberFlags"] = (AccessPolicies.Reporting, AccessPolicies.CampaignOperations),
+                // Skipped candidates of a campaign: reference IDs and reasons; read only (the export too).
+                ["CampaignSkips"] = (AccessPolicies.Reporting, AccessPolicies.Reporting),
                 // Retention purge, erasure, legal holds and the deletion log: every endpoint, read or change, needs
                 // the data-protection policy, which is closed to all but the super-admin until configured.
                 ["Retention"] = (AccessPolicies.DataProtection, AccessPolicies.DataProtection),

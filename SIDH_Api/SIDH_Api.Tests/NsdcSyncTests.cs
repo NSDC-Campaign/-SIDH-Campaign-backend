@@ -151,6 +151,28 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
+        public void A_refusal_by_a_firewall_in_front_of_the_api_says_so()
+        {
+            using var response = new HttpResponseMessage(HttpStatusCode.Forbidden)
+            {
+                Content = new StringContent("<html><head><title>403 Forbidden</title></head><body></body></html>", Encoding.UTF8, "text/html"),
+            };
+            response.Headers.TryAddWithoutValidation("Server", "awselb/2.0");
+
+            string text = NsdcApiClient.ErrorMessage("<html><head><title>403 Forbidden</title></head><body></body></html>", response);
+            Assert.Contains("an HTML page \"403 Forbidden\" from server \"awselb/2.0\"", text);
+            Assert.Contains("firewall or load balancer", text);
+
+            // NSDC's own JSON error is shown as it is.
+            using var json = new HttpResponseMessage(HttpStatusCode.Forbidden);
+            Assert.Equal("Invalid secret key", NsdcApiClient.ErrorMessage("{\"success\":false,\"message\":\"Invalid secret key\"}", json));
+
+            using var gateway = new HttpResponseMessage(HttpStatusCode.BadGateway);
+            Assert.Contains("an empty reply", NsdcApiClient.ErrorMessage("", gateway));
+            Assert.Contains("may be down", NsdcApiClient.ErrorMessage("", gateway));
+        }
+
+        [Fact]
         public void Sync_by_date_accepts_only_a_sensible_range()
         {
             var today = new DateOnly(2026, 12, 15);
@@ -439,7 +461,51 @@ namespace SIDH_Api.Tests
         [Fact]
         public void The_schedule_reads_in_words()
         {
-            Assert.Equal("1 Jan, Apr, Jul, Oct at 02:00", new NsdcApiSettings().ScheduleText());
+            Assert.Equal("1 Jan, Jul at 02:00", new NsdcApiSettings().ScheduleText());
+        }
+
+        [Fact]
+        public void The_daily_sync_starts_at_two_in_the_morning_india_time_for_the_day_before()
+        {
+            var settings = new NsdcApiSettings();
+            Assert.True(settings.DailyEnabled);
+            Assert.Equal(TwoAm, settings.DailyAt());
+
+            // 16 Dec 2026, 02:00 IST = 15 Dec 20:30 UTC.
+            var start = new DateTime(2026, 12, 15, 20, 30, 0);
+            Assert.Equal(start, NsdcSyncSchedule.LastDailyStartUtc(start, TwoAm));
+            Assert.Equal(start, NsdcSyncSchedule.LastDailyStartUtc(start.AddHours(10), TwoAm));
+            Assert.Equal(start.AddDays(-1), NsdcSyncSchedule.LastDailyStartUtc(start.AddMinutes(-1), TwoAm));
+            Assert.Equal(start.AddDays(1), NsdcSyncSchedule.NextDailyStartUtc(start, TwoAm));
+            Assert.Equal(new DateOnly(2026, 12, 15), NsdcSyncSchedule.DailyDate(start));
+        }
+
+        [Fact]
+        public void A_daily_sync_is_not_needed_when_another_sync_already_covers_the_day()
+        {
+            var day = new DateOnly(2026, 12, 15);
+            NsdcSyncRun Dated(DateOnly from, DateOnly to, string status, string? states = null) =>
+                new() { Status = status, Trigger = NsdcSyncTrigger.Manual, FromDate = from, ToDate = to, States = states };
+
+            Assert.True(NsdcSyncSchedule.CoversDay(new NsdcSyncRun { Status = NsdcSyncStatus.Running }, day));      // a full sync
+            Assert.False(NsdcSyncSchedule.CoversDay(new NsdcSyncRun { Status = NsdcSyncStatus.Failed }, day));      // ...that failed
+            Assert.True(NsdcSyncSchedule.CoversDay(Dated(day.AddDays(-5), day, NsdcSyncStatus.Succeeded), day));
+            Assert.False(NsdcSyncSchedule.CoversDay(Dated(day.AddDays(-5), day.AddDays(-1), NsdcSyncStatus.Succeeded), day));
+            Assert.False(NsdcSyncSchedule.CoversDay(Dated(day, day, NsdcSyncStatus.Succeeded, "BIHAR"), day)); // only some states
+
+            // The daily attempts: once, then after a failure again 30 minutes later, at most 6 times; never after success.
+            var start = new DateTime(2026, 12, 15, 20, 30, 0);
+            bool Due(DateTime now, params NsdcSyncRun[] runs) =>
+                NsdcSyncSchedule.ShouldStart(now, start, runs, 30, 6, 1, NsdcSyncTrigger.Daily);
+            NsdcSyncRun Daily(string status, DateTime finished) =>
+                new() { Status = status, Trigger = NsdcSyncTrigger.Daily, FromDate = day, ToDate = day, CreatedAt = finished.AddMinutes(-5), FinishedAt = finished };
+
+            Assert.True(Due(start));
+            Assert.False(Due(start.AddMinutes(10), Daily(NsdcSyncStatus.Succeeded, start.AddMinutes(5))));
+            Assert.False(Due(start.AddMinutes(20), Daily(NsdcSyncStatus.Failed, start.AddMinutes(5))));
+            Assert.True(Due(start.AddMinutes(40), Daily(NsdcSyncStatus.Failed, start.AddMinutes(5))));
+            NsdcSyncRun[] six = Enumerable.Range(0, 6).Select(i => Daily(NsdcSyncStatus.Failed, start.AddMinutes(5 + i * 31))).ToArray();
+            Assert.False(Due(start.AddHours(5), six));
         }
 
         private static NsdcSyncRun Stopped(string status = NsdcSyncStatus.Failed, double hoursAgo = 1) => new()

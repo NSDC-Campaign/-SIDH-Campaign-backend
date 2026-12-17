@@ -75,6 +75,7 @@ builder.Services.AddHostedService<CampaignRunWorker>();
 // One audience resolver shared by every channel (dialer push, WhatsApp, SMS).
 builder.Services.AddScoped<ICampaignAudienceService, CampaignAudienceService>();
 builder.Services.AddScoped<ICampaignRecipientService, CampaignRecipientService>();
+builder.Services.AddScoped<ICampaignSkipService, CampaignSkipService>();
 builder.Services.AddScoped<IFormService, FormService>();
 builder.Services.AddScoped<IFormResponseService, FormResponseService>();
 builder.Services.AddScoped<IStateService, StateService>();

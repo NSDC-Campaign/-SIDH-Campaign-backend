@@ -107,6 +107,7 @@ DELETE FROM dbo.IVRSLogs;
 DELETE FROM dbo.DialerCalls;
 DELETE FROM dbo.NumberFlags;
 IF OBJECT_ID('dbo.FormOpens', 'U') IS NOT NULL DELETE FROM dbo.FormOpens;   -- link opens by device (2026-12-09)
+IF OBJECT_ID('dbo.CampaignSkips', 'U') IS NOT NULL DELETE FROM dbo.CampaignSkips;   -- skipped candidates (2026-12-16)
 DELETE FROM dbo.LegalHolds WHERE CampaignId IS NOT NULL;   -- only lifted ones can exist here (checked above)
 
 IF @AlsoClearDoNotContact = 1

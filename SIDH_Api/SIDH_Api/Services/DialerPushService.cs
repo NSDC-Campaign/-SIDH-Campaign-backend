@@ -38,6 +38,7 @@ namespace SIDH_Api.Services
         private readonly IAuditService _audit;
         private readonly CampaignRulesSettings _rules;
         private readonly IStateService _states;
+        private readonly ICampaignSkipService _skips;
         private readonly ILogger<DialerPushService> _logger;
 
         public DialerPushService(
@@ -51,6 +52,7 @@ namespace SIDH_Api.Services
             IOptions<CampaignRulesSettings> rules,
             IOptions<DialerSettings> dialerSettings,
             IStateService states,
+            ICampaignSkipService skips,
             ILogger<DialerPushService> logger)
         {
             _db = db;
@@ -62,6 +64,7 @@ namespace SIDH_Api.Services
             _audit = audit;
             _rules = rules.Value;
             _states = states;
+            _skips = skips;
             _chunkSize = Math.Clamp(dialerSettings.Value.PushChunkSize, 100, MaxPushChunkSize);
             _logger = logger;
         }
@@ -151,6 +154,7 @@ namespace SIDH_Api.Services
             List<SidhCandidate> targets = audience.Targets;
             if (targets.Count == 0)
             {
+                await _skips.RecordAsync(campaignId, campaign.Channel, audience.SkippedEntries(), cancellationToken);
                 return ServiceResult<DialerPushResult>.Fail(
                     audience.EmptyReason("push", "pushed to the dialer"), StatusCodes.Status400BadRequest);
             }
@@ -159,11 +163,16 @@ namespace SIDH_Api.Services
             // never fill a chunk and stall the rest; the page calls again until nothing remains. Those already pushed
             // drop out of the audience by themselves (held back as "already pushed"), so each call takes the next chunk.
             int remaining = 0;
+            // Who this push leaves out, and why, for the campaign's Skipped list.
+            List<SkipEntry> skipped = audience.SkippedEntries();
+
             int noPhoneInAudience = 0;
             if (request.SelectAll)
             {
                 List<SidhCandidate> reachable = targets.Where(c => !string.IsNullOrWhiteSpace(c.MobileNumber)).ToList();
                 noPhoneInAudience = targets.Count - reachable.Count;
+                skipped.AddRange(targets.Where(c => string.IsNullOrWhiteSpace(c.MobileNumber))
+                    .Select(c => new SkipEntry(c.ReferenceId, SkipReason.NoMobile, null, c.StateId)));
                 targets = reachable.Take(_chunkSize).ToList();
                 remaining = reachable.Count - targets.Count;
             }
@@ -214,6 +223,7 @@ namespace SIDH_Api.Services
                 {
                     // Nothing for the dialer to call.
                     result.SkippedNoPhone++;
+                    skipped.Add(new SkipEntry(candidate.ReferenceId, SkipReason.NoMobile, null, candidate.StateId));
                     continue;
                 }
 
@@ -243,8 +253,13 @@ namespace SIDH_Api.Services
                 });
             }
 
+            Dictionary<string, int?> stateOf = targets
+                .GroupBy(c => c.ReferenceId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().StateId, StringComparer.OrdinalIgnoreCase);
+
             if (leads.Count == 0)
             {
+                await _skips.RecordAsync(campaignId, campaign.Channel, skipped, cancellationToken);
                 return ServiceResult<DialerPushResult>.Fail(
                     "None of the matched candidates has a reachable number in SIDH.", StatusCodes.Status400BadRequest);
             }
@@ -303,11 +318,14 @@ namespace SIDH_Api.Services
                 else
                 {
                     result.FailedRows += batch.Count;
+                    string why = Truncate(upload.ErrorMessage, 300) ?? "The dialer refused the batch.";
+                    skipped.AddRange(batch.Select(l => new SkipEntry(l.ReferenceId, SkipReason.SendFailed, why, stateOf.GetValueOrDefault(l.ReferenceId))));
                 }
 
                 result.Uploads.Add(Map(record));
             }
 
+            await _skips.RecordAsync(campaignId, campaign.Channel, skipped, cancellationToken);
             await _audit.LogAsync(userId, "PushCampaignToDialer", nameof(Campaign), campaignId.ToString(), cancellationToken);
             _logger.LogInformation(
                 "Pushed campaign {CampaignId} to {Dialer} campaign {DialerCampaign}: {Queued} queued, {Failed} failed, {Skipped} skipped (no phone).",

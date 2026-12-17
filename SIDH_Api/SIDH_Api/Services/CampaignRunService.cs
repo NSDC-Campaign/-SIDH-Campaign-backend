@@ -32,6 +32,7 @@ namespace SIDH_Api.Services
         private readonly ISmsCampaignSender _sender;
         private readonly IServiceScopeFactory _scopes;
         private readonly IAuditService _audit;
+        private readonly ICampaignSkipService _skips;
         private readonly CampaignRulesSettings _rules;
         private readonly CampaignRunSettings _settings;
         private readonly ILogger<CampaignRunService> _logger;
@@ -43,10 +44,12 @@ namespace SIDH_Api.Services
             ISmsCampaignSender sender,
             IServiceScopeFactory scopes,
             IAuditService audit,
+            ICampaignSkipService skips,
             IOptions<CampaignRulesSettings> rules,
             IOptions<CampaignRunSettings> settings,
             ILogger<CampaignRunService> logger)
         {
+            _skips = skips;
             _db = db;
             _audience = audience;
             _sidh = sidh;
@@ -131,6 +134,7 @@ namespace SIDH_Api.Services
 
             if (audience.Targets.Count == 0)
             {
+                await _skips.RecordAsync(campaignId, campaign.Channel, audience.SkippedEntries(), cancellationToken);
                 return ServiceResult<CampaignRunResponse>.Fail(audience.EmptyReason("send", "sent"), StatusCodes.Status400BadRequest);
             }
 
@@ -366,11 +370,14 @@ namespace SIDH_Api.Services
                 IReadOnlyDictionary<string, SidhCandidate> current = await _sidh.FindAsync(ids, stoppingToken);
                 List<SidhCandidate> batch = ids.Select(id => current.GetValueOrDefault(id)).OfType<SidhCandidate>().ToList();
                 int gone = ids.Count - batch.Count;
+                var goneSkips = ids.Where(id => !current.ContainsKey(id))
+                    .Select(id => new SkipEntry(id, SkipReason.NotSent, "No longer in the candidate list.")).ToList();
 
                 BatchResult result = batch.Count == 0
-                    ? new BatchResult(0, 0, 0, null, Complete: true)
+                    ? new BatchResult(0, 0, 0, null, Complete: true, Array.Empty<SkipEntry>())
                     : await SendBatchAsync(plan, batch, request.ProviderId, run.StartedBy, pacer, stoppingToken);
                 result = result with { NotSent = result.NotSent + gone };
+                await _skips.RecordAsync(run.CampaignId, campaign.Channel, result.Skipped.Concat(goneSkips).ToList(), CancellationToken.None);
 
                 // The cursor moves only past a batch sent in full; a batch cut short is picked up again (the SMS logs
                 // keep its sent part from going twice).
@@ -422,6 +429,7 @@ namespace SIDH_Api.Services
             CampaignRun run, Campaign campaign, ExecuteCampaignRequest request, CancellationToken stoppingToken)
         {
             ResolvedAudience audience = await _audience.ResolveAsync(campaign, request, stoppingToken);
+            await _skips.RecordAsync(campaign.CampaignId, campaign.Channel, audience.SkippedEntries(), stoppingToken);
 
             // Everyone this run already has an SMS log for (sent or failed): never sent to again by this run.
             var logged = await _db.Smslogs.AsNoTracking()
@@ -451,7 +459,7 @@ namespace SIDH_Api.Services
             return queue;
         }
 
-        private sealed record BatchResult(int Sent, int Failed, int NotSent, string? HaltReason, bool Complete);
+        private sealed record BatchResult(int Sent, int Failed, int NotSent, string? HaltReason, bool Complete, IReadOnlyList<SkipEntry> Skipped);
 
         /// <summary>
         /// Sends one batch, a few at a time, each message in its own scope (its own database context). A halt stops new
@@ -462,6 +470,7 @@ namespace SIDH_Api.Services
             SmsSendPlan plan, List<SidhCandidate> batch, int? providerId, int userId, SendPacer pacer, CancellationToken stoppingToken)
         {
             int sent = 0, failed = 0, notSent = 0, started = 0;
+            var skipped = new System.Collections.Concurrent.ConcurrentBag<SkipEntry>();
             string? haltReason = null;
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
 
@@ -492,6 +501,11 @@ namespace SIDH_Api.Services
                             outcome = new SmsSendOutcome(SmsSendOutcomeKind.NotSent, "Error while sending.");
                         }
 
+                        if (outcome.Kind != SmsSendOutcomeKind.Sent)
+                        {
+                            skipped.Add(new SkipEntry(candidate.ReferenceId, outcome.Skip ?? SkipReason.NotSent, outcome.Reason, candidate.StateId));
+                        }
+
                         switch (outcome.Kind)
                         {
                             case SmsSendOutcomeKind.Sent:
@@ -517,7 +531,7 @@ namespace SIDH_Api.Services
             }
 
             bool complete = haltReason is null && !cts.IsCancellationRequested && started == batch.Count;
-            return new BatchResult(sent, failed, notSent, haltReason, complete);
+            return new BatchResult(sent, failed, notSent, haltReason, complete, skipped.ToList());
         }
 
         private async Task HaltAsync(int runId, string owner, string reason)
