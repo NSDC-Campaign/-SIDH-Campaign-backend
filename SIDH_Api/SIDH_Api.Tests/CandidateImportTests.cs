@@ -102,6 +102,26 @@ namespace SIDH_Api.Tests
             Assert.Equal(expected, Assert.Single(result).StateId);
         }
 
+        [Theory]
+        [InlineData("The Dadra and Nagar Haveli and Daman and Diu")]
+        [InlineData("Dadra and Nagar Haveli and Daman and Diu")]
+        public void The_dadra_and_daman_spellings_match_whichever_the_state_list_uses(string listName)
+        {
+            var states = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [listName] = 38 };
+            foreach (string raw in new[]
+                     {
+                         "THE DADRA AND NAGAR HAVELI AND DAMAN AND DIU", "Dadra & Nagar Haveli and Daman & Diu",
+                         "Dadra and Nagar Haveli", "Daman & Diu",
+                     })
+            {
+                IReadOnlyList<SidhCandidate> result = CandidateImportMapper.Map(
+                    new[] { new CandidateImport { CandidateId = "C-1", CandidateState = raw } }, states, new CandidateImportStats());
+
+                Assert.Equal(38, Assert.Single(result).StateId);
+                Assert.Equal(listName, result[0].State);
+            }
+        }
+
         [Fact]
         public void The_training_centre_state_is_used_when_the_candidate_state_is_missing()
         {

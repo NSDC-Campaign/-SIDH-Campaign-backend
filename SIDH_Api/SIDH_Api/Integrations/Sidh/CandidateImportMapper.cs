@@ -40,6 +40,13 @@ namespace SIDH_Api.Integrations.Sidh
             ["nctofdelhi"] = "delhi",
             ["newdelhi"] = "delhi",
             ["jandk"] = "jammuandkashmir",
+            // NSDC writes "THE DADRA AND NAGAR HAVELI AND DAMAN AND DIU"; the State list may or may not have the "The"
+            // (Scripts/2026-12-18_StateCodes.sql adds it). Each spelling falls back to the other, and the two former
+            // territories map to the merged one.
+            ["thedadraandnagarhavelianddamananddiu"] = "dadraandnagarhavelianddamananddiu",
+            ["dadraandnagarhavelianddamananddiu"] = "thedadraandnagarhavelianddamananddiu",
+            ["dadraandnagarhaveli"] = "thedadraandnagarhavelianddamananddiu",
+            ["damananddiu"] = "thedadraandnagarhavelianddamananddiu",
         };
 
         private static readonly string[] DayFirstFormats =
@@ -165,12 +172,26 @@ namespace SIDH_Api.Integrations.Sidh
             }
 
             string key = Key(raw);
-            if (StateAliases.TryGetValue(key, out string? alias))
+            if (index.TryGetValue(key, out (string Name, int Id) match))
             {
-                key = alias;
+                return match;
             }
 
-            return index.TryGetValue(key, out (string Name, int Id) match) ? match : null;
+            if (StateAliases.TryGetValue(key, out string? alias))
+            {
+                if (index.TryGetValue(alias, out match))
+                {
+                    return match;
+                }
+
+                // The two former Dadra and Daman territories, where the list has the merged one without "The".
+                if (StateAliases.TryGetValue(alias, out string? second) && index.TryGetValue(second, out match))
+                {
+                    return match;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>Trimmed text with inner runs of spaces made single; null when empty.</summary>
