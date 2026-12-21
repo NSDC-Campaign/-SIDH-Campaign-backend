@@ -187,8 +187,21 @@ namespace SIDH_Api.Services
 
         private static readonly string MergeSql = BuildMergeSql();
 
-        /// <summary>A running sync whose heartbeat is older than this has stopped (the app restarted).</summary>
-        private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(15);
+        /// <summary>
+        /// A running sync whose heartbeat is older than this has stopped (the app restarted or was stopped). A running sync
+        /// beats every <see cref="HeartbeatEvery"/> however long one database statement takes, so this can be short: after
+        /// a restart the page stops showing the old sync as running, and new syncs can start, within a few minutes.
+        /// </summary>
+        private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(3);
+
+        /// <summary>How often a running sync records that it is still alive.</summary>
+        private static readonly TimeSpan HeartbeatEvery = TimeSpan.FromMinutes(1);
+
+        /// <summary>
+        /// How long after a sync ends the page keeps showing the counts of the sync before it, while the new counts are
+        /// worked out. After that, if they were never saved, the page works them out itself.
+        /// </summary>
+        private static readonly TimeSpan CountsWait = TimeSpan.FromHours(1);
 
         /// <summary>Waits before the 2nd, 3rd and 4th try of a page that failed with a timeout or server error.</summary>
         private static readonly TimeSpan[] RetryDelays = { TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(90) };
@@ -521,6 +534,51 @@ namespace SIDH_Api.Services
 
         public async Task ProcessAsync(int runId, CancellationToken cancellationToken = default)
         {
+            // The heartbeat goes on in the background, on its own connection, so a long statement (a big merge, the
+            // counts) does not make a working sync look stopped.
+            using var stopBeat = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task beat = BeatAsync(runId, stopBeat.Token);
+            try
+            {
+                await ProcessRunAsync(runId, cancellationToken);
+            }
+            finally
+            {
+                stopBeat.Cancel();
+                await beat;
+            }
+        }
+
+        /// <summary>Records every <see cref="HeartbeatEvery"/> that the run is still going, until it ends.</summary>
+        private async Task BeatAsync(int runId, CancellationToken stop)
+        {
+            using var timer = new PeriodicTimer(HeartbeatEvery);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(stop))
+                {
+                    try
+                    {
+                        await using AsyncServiceScope scope = _services.CreateAsyncScope();
+                        SidhContext db = scope.ServiceProvider.GetRequiredService<SidhContext>();
+                        await db.NsdcSyncRuns
+                            .Where(r => r.Id == runId && r.Status == NsdcSyncStatus.Running)
+                            .ExecuteUpdateAsync(s => s.SetProperty(r => r.HeartbeatAt, DateTime.UtcNow), stop);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning(ex, "Could not record the heartbeat of NSDC sync {RunId}; trying again in a minute.", runId);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The run ended.
+            }
+        }
+
+        private async Task ProcessRunAsync(int runId, CancellationToken cancellationToken)
+        {
             NsdcSyncRun run = await _db.NsdcSyncRuns.FirstAsync(r => r.Id == runId, cancellationToken);
             NsdcApiSettings settings = _settings.CurrentValue;
             bool succeeded = false;
@@ -635,23 +693,7 @@ namespace SIDH_Api.Services
                 part.FinishedAt = DateTime.UtcNow;
             }
 
-            // The counts for the sync page, worked out here in the background rather than when the page is opened.
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    run.CountsJson = JsonSerializer.Serialize(await CountAsync(cancellationToken));
-                }
-                catch (OperationCanceledException)
-                {
-                    // Shutting down: the page works them out when it is opened.
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Could not work out the counts after NSDC sync {RunId}; the sync page works them out when opened.", run.Id);
-                }
-            }
-
+            // The end is recorded at once, so the page shows the sync as finished as soon as its records are saved.
             run.FinishedAt = DateTime.UtcNow;
             run.HeartbeatAt = run.FinishedAt;
             try
@@ -663,6 +705,27 @@ namespace SIDH_Api.Services
                 // The run stays "Running" and is closed as stopped part-way once its heartbeat is old.
                 _logger.LogError(ex, "Could not record the end of NSDC sync {RunId}.", run.Id);
                 return;
+            }
+
+            // Then the counts for the sync page, worked out here in the background rather than when the page is opened.
+            // They read the whole table and can take minutes; until they are saved the page shows the earlier ones.
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    string counts = JsonSerializer.Serialize(await CountAsync(cancellationToken));
+                    await _db.NsdcSyncRuns
+                        .Where(r => r.Id == run.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(r => r.CountsJson, counts), cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Shutting down: the page works them out when it is opened.
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not work out the counts after NSDC sync {RunId}; the sync page works them out when opened.", run.Id);
+                }
             }
 
             if (_sidh.UsesNsdc && (succeeded || run.Inserted + run.Updated + run.MarkedMissing + run.Returned > 0))
@@ -769,6 +832,14 @@ namespace SIDH_Api.Services
             var fetching = new Queue<(int Page, Task<NsdcPage> Fetch)>();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
+            // Set when a retry note is shown on the page, so it is cleared again once a page arrives.
+            int noted = 0;
+            Func<string, Task> onRetry = note =>
+            {
+                Interlocked.Exchange(ref noted, 1);
+                return NoteAsync(run.Id, part.Scheme, part.State, note);
+            };
+
             try
             {
                 await InGateAsync(async () =>
@@ -787,7 +858,7 @@ namespace SIDH_Api.Services
                     while (fetching.Count < window && (totalPages == 0 || next <= totalPages) && next <= maxPages)
                     {
                         int p = next++;
-                        fetching.Enqueue((p, FetchWithRetryAsync(part.Scheme, state, run.FromDate, run.ToDate, p, stop.Token)));
+                        fetching.Enqueue((p, FetchWithRetryAsync(part.Scheme, state, run.FromDate, run.ToDate, p, onRetry, stop.Token)));
                     }
 
                     if (fetching.Count == 0)
@@ -865,6 +936,14 @@ namespace SIDH_Api.Services
                             part.NextPage = lastPage ? page : page + 1;
                         }
 
+                        if (Interlocked.Exchange(ref noted, 0) == 1)
+                        {
+                            // A page arrived: the retry note goes. It was written on another connection, so EF is told to
+                            // write the null even though its own copy is already null.
+                            part.Error = null;
+                            _db.Entry(part).Property(p => p.Error).IsModified = true;
+                        }
+
                         run.HeartbeatAt = DateTime.UtcNow;
                         await _db.SaveChangesAsync(cancellationToken);
                     }, cancellationToken);
@@ -910,6 +989,7 @@ namespace SIDH_Api.Services
                     part.Status = NsdcSyncStatus.Succeeded;
                     part.NextPage = null;
                     part.Error = null;
+                    _db.Entry(part).Property(p => p.Error).IsModified = true; // also clears a retry note written elsewhere
                     part.FinishedAt = DateTime.UtcNow;
                     run.HeartbeatAt = part.FinishedAt;
                     await _db.SaveChangesAsync(cancellationToken);
@@ -1097,7 +1177,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
         }
 
         private async Task<NsdcPage> FetchWithRetryAsync(
-            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, CancellationToken cancellationToken)
+            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, Func<string, Task> onRetry,
+            CancellationToken cancellationToken)
         {
             for (int attempt = 0; ; attempt++)
             {
@@ -1107,10 +1188,33 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 }
                 catch (NsdcApiException ex) when (ex.Retryable && attempt < RetryDelays.Length)
                 {
+                    int seconds = (int)RetryDelays[attempt].TotalSeconds;
                     _logger.LogWarning("NSDC {Scheme} {State} page {Page} failed ({Error}); trying again in {Seconds} s.",
-                        scheme, state ?? "(every state)", page, ex.Message, RetryDelays[attempt].TotalSeconds);
+                        scheme, state ?? "(every state)", page, ex.Message, seconds);
+                    await onRetry($"{ex.Message} Trying again in {seconds} s (try {attempt + 2} of {RetryDelays.Length + 1}).");
                     await Task.Delay(RetryDelays[attempt], cancellationToken);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Shows on the sync page, next to "Running", why a part is waiting (NSDC slow or failing, trying again). Written
+        /// on its own connection, as the fetch runs beside the part's database work. Cleared when the next page is saved.
+        /// </summary>
+        private async Task NoteAsync(int runId, string scheme, string state, string note)
+        {
+            try
+            {
+                string text = Cut(note, 1000)!;
+                await using AsyncServiceScope scope = _services.CreateAsyncScope();
+                SidhContext db = scope.ServiceProvider.GetRequiredService<SidhContext>();
+                await db.NsdcSyncParts
+                    .Where(p => p.RunId == runId && p.Scheme == scheme && p.State == state && p.Status == NsdcSyncStatus.Running)
+                    .ExecuteUpdateAsync(s => s.SetProperty(p => p.Error, text), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not show the retry of NSDC sync {RunId} {Scheme} {State} on the sync page.", runId, scheme, state);
             }
         }
 
@@ -1307,16 +1411,28 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                         + $"{lastFinished.Parts - lastFinished.PartsDone} of {lastFinished.Parts} part(s) left, each from its last saved page.";
                 }
 
-                // The counts read the whole table (lakhs of rows), so each sync saves them when it ends and the page uses
+                // The counts read the whole table (lakhs of rows), so each sync saves them after it ends and the page uses
                 // the ones saved by the last finished sync. Only when those are missing (an older sync, or the counting
                 // failed) are they worked out here, once per finished sync.
-                int version = runs.Where(r => r.FinishedAt is not null).Select(r => r.Id).DefaultIfEmpty(0).Max();
-                NsdcCounts counts = await _cache.GetOrCreateAsync($"nsdc:sync:counts:{version}", async entry =>
+                // A sync saves its counts a little after it ends (they can take minutes); until then, for up to
+                // CountsWait, the page shows the counts of the sync before it.
+                NsdcSyncRun? lastEnded = runs.FirstOrDefault(r => r.FinishedAt is not null);
+                NsdcCounts? counts = ReadCounts(lastEnded?.CountsJson);
+                if (counts is null && lastEnded is { FinishedAt: DateTime ended } && now - ended < CountsWait)
+                {
+                    counts = runs
+                        .Where(r => r.Id < lastEnded.Id && r.FinishedAt is not null)
+                        .Select(r => ReadCounts(r.CountsJson))
+                        .FirstOrDefault(c => c is not null);
+                }
+
+                int version = lastEnded?.Id ?? 0;
+                counts ??= await _cache.GetOrCreateAsync($"nsdc:sync:counts:{version}", async entry =>
                 {
                     entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromDays(1);
-                    string? saved = version == 0 ? null : runs.First(r => r.Id == version).CountsJson;
-                    return ReadCounts(saved) ?? await CountAsync(cancellationToken);
-                }) ?? new NsdcCounts(new List<NsdcSchemeCountDto>(), 0, new List<NsdcStateCount>());
+                    return await CountAsync(cancellationToken);
+                });
+                counts ??= new NsdcCounts(new List<NsdcSchemeCountDto>(), 0, new List<NsdcStateCount>());
 
                 dto.PerScheme = counts.PerScheme;
                 dto.Rows = counts.PerScheme.Sum(s => s.Rows);
