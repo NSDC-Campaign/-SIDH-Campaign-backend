@@ -132,8 +132,9 @@ COMMIT TRANSACTION;
 
 SELECT @moved AS DialerRowsCopied, @removed AS IvrsRowsRemoved;
 
--- The reporting view (Scripts/2026-10-25_ReportingViews.sql) counted agents' calls through IVRSLogs; it now reads them
--- from DialerCalls as well, so the reporting figures are unchanged by the move. Only when the reporting schema exists.
+-- The Power BI reporting view counted agents' calls through IVRSLogs; it now reads them from DialerCalls as well, so the
+-- reporting figures are unchanged by the move. Only when the reporting schema exists (it was removed on 2026-12-23,
+-- along with its scripts, as Power BI is not used; this step then does nothing).
 IF SCHEMA_ID(N'reporting') IS NOT NULL
     EXEC (N'
 CREATE OR ALTER VIEW reporting.ContactEvents AS
