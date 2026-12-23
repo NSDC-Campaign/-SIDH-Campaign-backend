@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
@@ -171,22 +172,12 @@ namespace SIDH_Api.Services.Providers.Sms
                 return new BulkSmsResult(BulkSmsOutcome.NotSent, Error: missing);
             }
 
-            HttpRequestMessage Build()
+            HttpRequestMessage Build() => new(HttpMethod.Post, SendPath)
             {
-                var data = new ByteArrayContent(file);
-                data.Headers.ContentType = new MediaTypeHeaderValue(XlsxType);
-                return new HttpRequestMessage(HttpMethod.Post, SendPath)
-                {
-                    Content = new MultipartFormDataContent
-                    {
-                        { new StringContent(_settings.SenderAddr!.Trim()), "\"SenderAddr\"" },
-                        { new StringContent(template.Text), "\"msg\"" },
-                        { new StringContent(template.DltTemplateId), "\"cusTemplateId\"" },
-                        { new StringContent(_settings.PeId!.Trim()), "\"peId\"" },
-                        { data, "\"dataFile\"", $"\"{fileName}\"" },
-                    },
-                };
-            }
+                Content = Form(file, fileName,
+                    ("SenderAddr", _settings.SenderAddr!.Trim()), ("msg", template.Text),
+                    ("cusTemplateId", template.DltTemplateId), ("peId", _settings.PeId!.Trim())),
+            };
 
             BulkSmsResult result = await UploadAsync(Build, cancellationToken);
             if (result.Outcome == BulkSmsOutcome.Accepted)
@@ -199,6 +190,31 @@ namespace SIDH_Api.Services.Providers.Sms
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// The upload, laid out exactly as Postman and browsers do. .NET's own way adds a second file name (filename*) with
+        /// the quote marks inside it, which many servers prefer: they then see a file ending in .xlsx" and refuse it.
+        /// </summary>
+        private static MultipartFormDataContent Form(byte[] file, string fileName, params (string Name, string Value)[] fields)
+        {
+            string boundary = "----SidhUpload" + Guid.NewGuid().ToString("N");
+            var form = new MultipartFormDataContent(boundary);
+            form.Headers.Remove("Content-Type");
+            form.Headers.TryAddWithoutValidation("Content-Type", $"multipart/form-data; boundary={boundary}");
+
+            foreach ((string name, string value) in fields)
+            {
+                var text = new ByteArrayContent(Encoding.UTF8.GetBytes(value));
+                text.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"{name}\"");
+                form.Add(text);
+            }
+
+            var data = new ByteArrayContent(file);
+            data.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"dataFile\"; filename=\"{fileName}\"");
+            data.Headers.ContentType = new MediaTypeHeaderValue(XlsxType);
+            form.Add(data);
+            return form;
         }
 
         private async Task<BulkSmsResult> UploadAsync(Func<HttpRequestMessage> build, CancellationToken cancellationToken)
@@ -228,8 +244,7 @@ namespace SIDH_Api.Services.Providers.Sms
                     : new BulkSmsResult(BulkSmsOutcome.Unknown, Error: "Tata Tele answered the upload without a campaign ID.");
             }
 
-            string detail = ReadString(body, "message", "error", "msg", "errorMessage", "description") is { } text
-                ? $": {(text.Length > 300 ? text[..300] : text)}" : ".";
+            string detail = Reason(body) is { } text ? $": {text}" : ", and gave no reason.";
 
             // A server error or a gateway timeout can come after the file was taken in.
             return code >= 500 || status == HttpStatusCode.RequestTimeout
@@ -587,6 +602,47 @@ namespace SIDH_Api.Services.Providers.Sms
         private static string? Text(JsonElement element, string name) =>
             element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
+        /// <summary>
+        /// Why Tata Tele refused, in its own words: its message, or else the whole answer (it may be a list or plain text).
+        /// Mobile numbers and link codes are taken out, because this is saved, shown and logged. Null when it said nothing.
+        /// </summary>
+        public static string? Reason(string body)
+        {
+            string text = Squeeze(MessageOf(body) ?? body);
+            if (text.Length == 0 || text is "{}" or "[]" or "null")
+            {
+                return null;
+            }
+
+            text = LinkCodePattern().Replace(MobilePattern().Replace(text, "(number)"), "$1(code)");
+            return text.Length > 300 ? text[..300] : text;
+        }
+
+        /// <summary>The answer's message, when it is plain text. A list or an object is left to be shown whole.</summary>
+        private static string? MessageOf(string body)
+        {
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (string name in new[] { "message", "msg", "errorMessage", "description", "error" })
+                    {
+                        if (doc.RootElement.TryGetProperty(name, out JsonElement value) && value.ValueKind != JsonValueKind.Null)
+                        {
+                            return value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Not JSON: shown as it is.
+            }
+
+            return null;
+        }
+
         /// <summary>The first of these properties that has text.</summary>
         private static string? ReadString(string body, params string[] names)
         {
@@ -608,6 +664,12 @@ namespace SIDH_Api.Services.Providers.Sms
 
         [GeneratedRegex(@"\$\d+")]
         private static partial Regex ValuePattern();
+
+        [GeneratedRegex(@"(?<!\d)(?:\+?91)?[6-9]\d{9}(?!\d)")]
+        private static partial Regex MobilePattern();
+
+        [GeneratedRegex(@"(/(?:f|form)/)[A-Za-z0-9_\-=]+")]
+        private static partial Regex LinkCodePattern();
 
         [GeneratedRegex(@"\s+")]
         private static partial Regex SpacePattern();

@@ -193,6 +193,48 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
+        public async Task The_upload_names_the_file_once_and_plainly_as_postman_does()
+        {
+            var (provider, handler) = Build();
+            await provider.SendFileAsync(Template, new byte[1], "campaign-7-file-1.xlsx", Ct);
+
+            string body = handler.Calls.Single(c => c.Path == TataBulkSmsProvider.SendPath).Body;
+            // .NET's own filename* carried the quote marks inside it: a server then saw .xlsx" and refused the file.
+            Assert.DoesNotContain("filename*", body);
+            Assert.Contains("; filename=\"campaign-7-file-1.xlsx\"\r\n", body);
+            Assert.DoesNotContain("text/plain", body);
+        }
+
+        [Theory]
+        [InlineData("""{"message":"Insufficient balance"}""", "Insufficient balance")]
+        [InlineData("""{"statusCode":400,"message":["dataFile must be xlsx"],"error":"Bad Request"}""", "dataFile must be xlsx")]
+        [InlineData("""{"errors":[{"code":"E12","reason":"peId is wrong"}]}""", "peId is wrong")]
+        [InlineData("Only xlsx files are allowed", "Only xlsx files are allowed")]
+        [InlineData("{}", null)]
+        [InlineData("", null)]
+        public void A_refusal_shows_tatas_own_reason_whatever_its_form(string body, string? reason)
+        {
+            if (reason is null)
+            {
+                Assert.Null(TataBulkSmsProvider.Reason(body));
+            }
+            else
+            {
+                Assert.Contains(reason, TataBulkSmsProvider.Reason(body));
+            }
+        }
+
+        [Fact]
+        public void A_refusal_never_keeps_a_persons_number_or_link()
+        {
+            string reason = TataBulkSmsProvider.Reason("""{"message":"Row 3: 919876543210 https://www.nsdcpmkvy4.in/form/k7m2xq9bh4tw is not allowed for template 1077061740026954321"}""")!;
+
+            Assert.DoesNotContain("9876543210", reason);
+            Assert.DoesNotContain("k7m2xq9bh4tw", reason);
+            Assert.Contains("1077061740026954321", reason);
+        }
+
+        [Fact]
         public async Task A_failed_login_uploads_nothing_and_never_shows_the_secret()
         {
             var (provider, handler) = Build(secret: "s3cret-value");
