@@ -921,7 +921,7 @@ namespace SIDH_Api.Services
                     return ($"The SMS template chosen for language '{language}' has no DLT template ID. Choose one from Tata Tele's list.", none);
                 }
 
-                if (TataBulkSmsProvider.TextProblem(text.TemplateContent) is { } problem)
+                if (TataBulkSmsProvider.TextProblem(text.TemplateContent, language) is { } problem)
                 {
                     return ($"The SMS template chosen for language '{language}' cannot be used: {problem}.", none);
                 }

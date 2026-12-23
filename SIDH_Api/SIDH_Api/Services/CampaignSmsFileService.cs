@@ -132,7 +132,7 @@ namespace SIDH_Api.Services
                 return $"{which} has no DLT template ID. Open the campaign with Edit to choose one from Tata Tele's list.";
             }
 
-            if (TataBulkSmsProvider.TextProblem(text.TemplateContent) is { } problem)
+            if (TataBulkSmsProvider.TextProblem(text.TemplateContent, choice.Language) is { } problem)
             {
                 return $"{which} cannot be used: {problem}.";
             }

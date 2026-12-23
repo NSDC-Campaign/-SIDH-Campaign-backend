@@ -217,7 +217,7 @@ namespace SIDH_Api.Tests
         // ------------------------------------------------------------------ template list for the campaign form
 
         [Fact]
-        public async Task The_template_list_is_read_from_tata_with_its_language_and_dlt_id()
+        public async Task The_template_list_is_read_from_tata_with_its_dlt_id()
         {
             var (provider, handler) = Build();
             // Tata's own sample answer, shortened.
@@ -233,7 +233,7 @@ namespace SIDH_Api.Tests
         [Fact]
         public void Unapproved_templates_and_ones_without_a_dlt_id_are_left_out_and_a_part_list_is_known()
         {
-            TataTemplates list = TataBulkSmsProvider.ReadTemplates("""{"rows":[{"name":"P","status":0,"dltTemplateId":"1","TemplateMsgs":[{"language":"en","message":"a $1"}]},{"name":"N","status":1,"TemplateMsgs":[{"language":"en","message":"a $1"}]},{"name":"H","status":1,"dltTemplateId":"3","defaultLanguage":"hi","TemplateMsgs":[{"language":"Hindi","message":"b $1"}]}],"totalTemplates":7}""")!;
+            TataTemplates list = TataBulkSmsProvider.ReadTemplates("""{"rows":[{"name":"P","status":0,"dltTemplateId":"1","TemplateMsgs":[{"language":"en","message":"a $1"}]},{"name":"N","status":1,"TemplateMsgs":[{"language":"en","message":"a $1"}]},{"name":"H-Hin","status":1,"dltTemplateId":"3","defaultLanguage":"en","TemplateMsgs":[{"language":"en","message":"नमस्ते $1"}]}],"totalTemplates":7}""")!;
 
             Assert.Equal(("3", "hi"), (Assert.Single(list.Templates).DltTemplateId, list.Templates[0].Language));
             Assert.False(list.Complete);
@@ -261,12 +261,75 @@ namespace SIDH_Api.Tests
             Assert.True(TataBulkSmsProvider.SameText(TataBulkSmsProvider.ToTataText(ours), tata));
             if (problem is null)
             {
-                Assert.Null(TataBulkSmsProvider.TextProblem(ours));
+                Assert.Null(TataBulkSmsProvider.TextProblem(ours, "en"));
             }
             else
             {
-                Assert.Contains(problem, TataBulkSmsProvider.TextProblem(ours));
+                Assert.Contains(problem, TataBulkSmsProvider.TextProblem(ours, "en"));
             }
+        }
+
+        // ------------------------------------------------------------------ the language of a template: its name, not Tata's label
+
+        [Theory]
+        [InlineData("Training PMKVY-Asaami", "as", "প্ৰিয় প্ৰশিক্ষাৰ্থী, PMKVY প্ৰশিক্ষণ")]
+        [InlineData("Training PMKVY-Bang", "bn", "প্রিয় প্রার্থী, পিএমকেভিওয়াই")]
+        [InlineData("Training PMKVY-Eng", "en", "Dear Candidate, Share your feedback:")]
+        [InlineData("Training PMKVY-Guj", "gu", "પ્રિય ઉમેદવાર, PMKVY તાલીમ")]
+        [InlineData("Training PMKVY-Hin", "hi", "प्रिय अभ्यर्थी, PMKVY प्रशिक्षण")]
+        [InlineData("Training PMKVY-Kannada", "kn", "ಆತ್ಮೀಯ ಅಭ್ಯರ್ಥಿ, PMKVY")]
+        [InlineData("Training PMKVY-Malyalam", "ml", "പ്രിയ ഉദ്യോഗാർത്ഥി, PMKVY")]
+        [InlineData("Training PMKVY-Marathi", "mr", "प्रिय उमेदवार, PMKVY प्रशिक्षण")]
+        [InlineData("Training PMKVY-Odia", "or", "ପ୍ରିୟ ପ୍ରାର୍ଥୀ, ପିଏମକେଭିୱାଇ")]
+        [InlineData("Training PMKVY-Punj", "pa", "ਪਿਆਰੇ ਉਮੀਦਵਾਰ ਜੀ, PMKVY। ਧੰਨਵਾਦ")]
+        [InlineData("Training PMKVY-Tamil", "ta", "அன்புள்ள பயிற்சியாளரே, PMKVY")]
+        [InlineData("Training PMKVY-Telugu", "te", "ప్రియమైన అభ్యర్థీ, PMKVY")]
+        public void The_name_gives_the_language_although_tata_says_en(string name, string language, string text)
+        {
+            TataTemplate template = Assert.Single(TataBulkSmsProvider.ReadTemplates(
+                $$"""{"rows":[{"name":"{{name}}","defaultLanguage":"en","status":1,"dltTemplateId":"9","TemplateMsgs":[{"language":"en","message":"{{text}} $1"}]}]}""")!.Templates);
+
+            Assert.Equal(language, template.Language);
+            Assert.Null(TataBulkSmsProvider.TextProblem(TataBulkSmsProvider.ToOurText(template.Text), language));
+        }
+
+        [Theory]
+        [InlineData("Placement-Hindi", "hi")]
+        [InlineData("Placement - odia ", "or")]
+        [InlineData("PM-KVY-Tamil", "ta")]
+        [InlineData("Training PMKVY", null)]
+        [InlineData("Training Hindi", null)]
+        [InlineData("Training PMKVY-", null)]
+        [InlineData("Training PMKVY-Reminder", null)]
+        [InlineData("Training-Eng old", null)]
+        [InlineData("", null)]
+        [InlineData(null, null)]
+        public void A_name_without_a_known_language_at_its_end_is_never_taken_as_english(string? name, string? language) =>
+            Assert.Equal(language, SmsTemplateLanguageRule.FromName(name));
+
+        [Theory]
+        [InlineData("ta", "ప్రియమైన అభ్యర్థీ {{FormLink}}", "Tamil letters")]
+        [InlineData("en", "ప్రియమైన అభ్యర్థీ, PMKVY {{FormLink}}", "English letters")]
+        [InlineData("hi", "Dear Candidate {{FormLink}}", "Hindi letters")]
+        [InlineData("hi", "प्रिय ప్రియ {{FormLink}}", "Hindi letters")]
+        [InlineData("en", "123 {{FormLink}}", "English letters")]
+        [InlineData("xx", "Dear {{FormLink}}", "not known")]
+        public void A_text_in_other_letters_than_its_language_cannot_be_used(string language, string text, string problem) =>
+            Assert.Contains(problem, TataBulkSmsProvider.TextProblem(text, language));
+
+        [Fact]
+        public async Task A_single_sms_in_the_wrong_letters_is_not_sent()
+        {
+            var (provider, handler) = Build();
+            SmsProviderResult result = await provider.SendAsync(new SmsProviderMessage
+            {
+                MobileNumber = "9876543210", Message = "x", Language = "en", DltTemplateId = DltId,
+                TemplateText = "ప్రియమైన {{FormLink}}", TemplateValues = new[] { "https://x" },
+            }, null, Ct);
+
+            Assert.False(result.Success);
+            Assert.Contains("English letters", result.ErrorMessage);
+            Assert.Empty(handler.Calls);
         }
 
         // ------------------------------------------------------------------ one campaign, several languages

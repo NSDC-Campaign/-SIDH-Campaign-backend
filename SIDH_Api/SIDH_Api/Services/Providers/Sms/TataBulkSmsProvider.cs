@@ -21,8 +21,11 @@ namespace SIDH_Api.Services.Providers.Sms
         public string? Token { get; set; }
     }
 
-    /// <summary>One approved text on Tata Tele's list, as Tata writes it ($1, $2).</summary>
-    public sealed record TataTemplate(string DltTemplateId, string Language, string Name, string Text);
+    /// <summary>
+    /// One approved template on Tata Tele's list, its text as Tata writes it ($1, $2). <c>Language</c> comes from the name
+    /// (see SmsTemplateLanguageRule); null when the name gives none, and then it cannot be used.
+    /// </summary>
+    public sealed record TataTemplate(string DltTemplateId, string? Language, string Name, string Text);
 
     /// <summary><c>Complete</c> is false when Tata gave only part of its list.</summary>
     public sealed record TataTemplates(IReadOnlyList<TataTemplate> Templates, bool Complete, int Total);
@@ -130,7 +133,7 @@ namespace SIDH_Api.Services.Providers.Sms
                 return (null, error);
             }
 
-            (bool found, bool complete, string? text) = FindTemplate(body, template.DltTemplateId, template.Language);
+            (bool found, bool complete, string? text) = FindTemplate(body, template.DltTemplateId, template.Text);
             if (!found)
             {
                 if (complete)
@@ -248,6 +251,11 @@ namespace SIDH_Api.Services.Providers.Sms
             if (string.IsNullOrWhiteSpace(message.DltTemplateId))
             {
                 return SmsProviderResult.Halted($"The SMS template has no DLT template ID for language '{message.Language}'.");
+            }
+
+            if (SmsTemplateLanguageRule.TextProblem(message.Language ?? "en", VariablePattern().Replace(message.TemplateText, " ")) is { } wrongLetters)
+            {
+                return SmsProviderResult.Halted($"The SMS template cannot be used: {wrongLetters}.");
             }
 
             if (ToBulkNumber(message.MobileNumber) is not { } number)
@@ -450,9 +458,15 @@ namespace SIDH_Api.Services.Providers.Sms
                 ? ValuePattern().Replace(tataText, "{{" + TemplateVariables.FormLink + "}}").Trim()
                 : tataText.Trim();
 
-        /// <summary>Why a text we keep cannot be sent, in plain words; null when it can.</summary>
-        public static string? TextProblem(string content)
+        /// <summary>Why a text we keep cannot be sent in this language, in plain words; null when it can.</summary>
+        public static string? TextProblem(string content, string language)
         {
+            // The {{variables}} are Latin letters of ours, not part of the message.
+            if (SmsTemplateLanguageRule.TextProblem(language, VariablePattern().Replace(content, " ")) is { } wrongLetters)
+            {
+                return wrongLetters;
+            }
+
             int values = ValuePattern().Count(content);
             return values > 0 ? $"it has {values} values to fill in, and only the form link can be filled in"
                 : VariablePattern().IsMatch(content) ? null
@@ -463,7 +477,8 @@ namespace SIDH_Api.Services.Providers.Sms
         public static bool SameText(string a, string b) => string.Equals(Squeeze(a), Squeeze(b), StringComparison.Ordinal);
 
         /// <summary>
-        /// Tata's template list: the approved ones (status 1) with a DLT template ID and a text. Null when it is not a list.
+        /// Tata's template list: the approved ones (status 1) with a DLT template ID and a text. Tata's own language label
+        /// is always "en", so the name gives the language. Null when it is not a list.
         /// </summary>
         public static TataTemplates? ReadTemplates(string body)
         {
@@ -487,16 +502,18 @@ namespace SIDH_Api.Services.Providers.Sms
                         continue;
                     }
 
-                    foreach (JsonElement message in messages.EnumerateArray().Where(m => m.ValueKind == JsonValueKind.Object))
+                    List<string> texts = messages.EnumerateArray().Where(m => m.ValueKind == JsonValueKind.Object)
+                        .Select(m => Text(m, "message")).OfType<string>().Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+                    if (texts.Count == 0 || found.Any(f => f.DltTemplateId == id))
                     {
-                        string label = Text(message, "language") ?? Text(row, "defaultLanguage") ?? string.Empty;
-                        if (Text(message, "message") is { } text && !string.IsNullOrWhiteSpace(text)
-                            && CandidateLanguage.Normalize(label) is { } language
-                            && !found.Any(f => f.DltTemplateId == id && f.Language == language))
-                        {
-                            found.Add(new TataTemplate(id, language, Text(row, "name")?.Trim() is { Length: > 0 } name ? name : id, text));
-                        }
+                        continue;
                     }
+
+                    string name = Text(row, "name")?.Trim() is { Length: > 0 } tataName ? tataName : id;
+                    string? language = SmsTemplateLanguageRule.FromName(name);
+                    string text = (language is null ? null
+                        : texts.FirstOrDefault(t => SmsTemplateLanguageRule.TextProblem(language, t) is null)) ?? texts[0];
+                    found.Add(new TataTemplate(id, language, name, text));
                 }
 
                 int given = rows.GetArrayLength();
@@ -524,9 +541,10 @@ namespace SIDH_Api.Services.Providers.Sms
 
         /// <summary>
         /// Looks a DLT template ID up in Tata's template list. <c>Complete</c> is false when the answer holds only part of
-        /// the list, so "not found" proves nothing.
+        /// the list, so "not found" proves nothing. With several texts under one ID, the one like <paramref name="ourText"/>
+        /// is given: Tata's language labels cannot be used to choose.
         /// </summary>
-        public static (bool Found, bool Complete, string? Text) FindTemplate(string body, string dltTemplateId, string language)
+        public static (bool Found, bool Complete, string? Text) FindTemplate(string body, string dltTemplateId, string ourText)
         {
             try
             {
@@ -549,15 +567,9 @@ namespace SIDH_Api.Services.Providers.Sms
                         return (true, true, null);
                     }
 
-                    List<JsonElement> all = messages.EnumerateArray().Where(m => m.ValueKind == JsonValueKind.Object).ToList();
-                    JsonElement chosen = all.FirstOrDefault(m => string.Equals(Text(m, "language"), language, StringComparison.OrdinalIgnoreCase));
-                    if (chosen.ValueKind == JsonValueKind.Undefined && all.Count == 1)
-                    {
-                        // One text only: Tata's language label may differ from ours; the text comparison decides.
-                        chosen = all[0];
-                    }
-
-                    return (true, true, chosen.ValueKind == JsonValueKind.Object ? Text(chosen, "message") : null);
+                    List<string> texts = messages.EnumerateArray().Where(m => m.ValueKind == JsonValueKind.Object)
+                        .Select(m => Text(m, "message")).OfType<string>().Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+                    return (true, true, texts.FirstOrDefault(t => SameText(t, ourText)) ?? texts.FirstOrDefault());
                 }
 
                 bool complete = doc.RootElement.TryGetProperty("totalTemplates", out JsonElement total)

@@ -7,7 +7,10 @@ using SIDH_Api.Services.Providers.Sms;
 
 namespace SIDH_Api.Services
 {
-    /// <summary>One approved Tata Tele template a campaign can choose. <c>Problem</c> says why it cannot be used; null when it can.</summary>
+    /// <summary>
+    /// One approved Tata Tele template a campaign can choose. <c>Problem</c> says why it cannot be used; null when it can.
+    /// One whose name gives no language has an empty <c>Language</c> and no <c>TemplateId</c>: it is only shown with its problem.
+    /// </summary>
     public sealed record TataSmsTemplateOption(
         int TemplateId, string Language, string Name, string Text, string DltTemplateId, string? Problem);
 
@@ -21,8 +24,9 @@ namespace SIDH_Api.Services
 
     /// <summary>
     /// The SMS templates for the campaign form, read from Tata Tele. Campaigns refer to a template by our own ID, so each
-    /// one is also kept in the SMS template tables (found again by its DLT template ID and language). Templates made only
-    /// in this app have no DLT template ID, cannot be sent, and are not listed.
+    /// one is also kept in the SMS template tables (found again by its DLT template ID). Its language comes from its name,
+    /// because Tata labels all of them English; one kept with another language is corrected. Templates made only in this app
+    /// have no DLT template ID, cannot be sent, and are not listed.
     /// </summary>
     public sealed class TataSmsTemplates : ITataSmsTemplates
     {
@@ -83,21 +87,38 @@ namespace SIDH_Api.Services
             IReadOnlyList<TataTemplate> templates, int userId, CancellationToken cancellationToken)
         {
             List<string> ids = templates.Select(t => t.DltTemplateId).Distinct().ToList();
-            List<SmsTemplateLanguage> known = await _db.SmsTemplateLanguages.Include(l => l.Template)
+            List<SmsTemplateLanguage> known = await _db.SmsTemplateLanguages.Include(l => l.Template).ThenInclude(t => t.SmsTemplateLanguages)
                 .Where(l => l.DltTemplateId != null && ids.Contains(l.DltTemplateId))
                 .OrderByDescending(l => l.IsActive && l.Template.IsActive).ThenBy(l => l.TemplateLanguageId)
                 .ToListAsync(cancellationToken);
 
-            var chosen = new List<(TataTemplate Tata, SmsTemplateLanguage Row)>();
+            var options = new List<TataSmsTemplateOption>();
+            var kept = new List<SmsTemplateLanguage>(templates.Count);
             foreach (TataTemplate tata in templates)
             {
-                SmsTemplateLanguage? row = known.FirstOrDefault(l => l.DltTemplateId == tata.DltTemplateId
-                    && string.Equals(l.Language.Trim(), tata.Language, StringComparison.OrdinalIgnoreCase));
+                List<SmsTemplateLanguage> same = known.Where(l => l.DltTemplateId == tata.DltTemplateId).ToList();
+                if (tata.Language is not { } language)
+                {
+                    // Not kept, and one kept earlier can no longer be sent: nobody knows who can read it.
+                    same.ForEach(l => l.IsActive = false);
+                    options.Add(new TataSmsTemplateOption(
+                        0, string.Empty, tata.Name, TataBulkSmsProvider.ToOurText(tata.Text), tata.DltTemplateId, SmsTemplateLanguageRule.UnknownName));
+                    continue;
+                }
+
+                bool Is(SmsTemplateLanguage l) => string.Equals(l.Language.Trim(), language, StringComparison.OrdinalIgnoreCase);
+                SmsTemplateLanguage? row = same.FirstOrDefault(Is)
+                    ?? same.FirstOrDefault(l => !l.Template.SmsTemplateLanguages.Any(Is));
+                foreach (SmsTemplateLanguage extra in same.Where(l => l != row))
+                {
+                    extra.IsActive = false;
+                }
+
                 if (row is null)
                 {
                     row = new SmsTemplateLanguage
                     {
-                        Language = tata.Language,
+                        Language = language,
                         DltTemplateId = tata.DltTemplateId,
                         TemplateContent = TataBulkSmsProvider.ToOurText(tata.Text),
                         Template = new SmsTemplateMaster
@@ -109,17 +130,21 @@ namespace SIDH_Api.Services
                         },
                     };
                     _db.SmsTemplateLanguages.Add(row);
-                    known.Add(row);
                 }
                 else if (!TataBulkSmsProvider.SameText(TataBulkSmsProvider.ToTataText(row.TemplateContent), tata.Text))
                 {
                     row.TemplateContent = TataBulkSmsProvider.ToOurText(tata.Text);
                 }
 
+                if (!Is(row))
+                {
+                    row.Language = language;
+                }
+
                 row.ProviderTemplateName = Clip(tata.Name, 100);
                 row.IsActive = true;
                 row.Template.IsActive = true;
-                chosen.Add((tata, row));
+                kept.Add(row);
             }
 
             int changed = _db.ChangeTracker.Entries<SmsTemplateLanguage>().Count(e => e.State is EntityState.Added or EntityState.Modified);
@@ -130,7 +155,7 @@ namespace SIDH_Api.Services
                     detail: $"{changed} template(s) added or changed");
             }
 
-            return chosen.Select(c => Option(c.Row)).OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            return options.Concat(kept.Select(Option)).OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         private async Task<List<TataSmsTemplateOption>> SavedAsync(CancellationToken cancellationToken)
@@ -143,7 +168,7 @@ namespace SIDH_Api.Services
 
         private static TataSmsTemplateOption Option(SmsTemplateLanguage row) => new(
             row.TemplateId, row.Language.Trim(), row.ProviderTemplateName ?? row.Template.TemplateName, row.TemplateContent,
-            row.DltTemplateId!, TataBulkSmsProvider.TextProblem(row.TemplateContent));
+            row.DltTemplateId!, TataBulkSmsProvider.TextProblem(row.TemplateContent, row.Language));
 
         private static string Clip(string text, int length) => text.Length <= length ? text : text[..length];
     }
