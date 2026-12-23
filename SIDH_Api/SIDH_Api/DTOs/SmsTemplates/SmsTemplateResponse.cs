@@ -43,5 +43,8 @@ namespace SIDH_Api.DTOs.SmsTemplates
 
         /// <summary>Name of this language's template in the Tata Tele SMS Template Manager.</summary>
         public string? ProviderTemplateName { get; set; }
+
+        /// <summary>DLT template ID of this language; a campaign can be sent only in a language that has one.</summary>
+        public string? DltTemplateId { get; set; }
     }
 }

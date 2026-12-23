@@ -71,6 +71,7 @@ builder.Services.AddScoped<ISmsCampaignSender, SmsCampaignSender>();
 // Background sending: Send SMS records a run; the worker sends it in batches (CampaignRuns section).
 builder.Services.Configure<CampaignRunSettings>(builder.Configuration.GetSection("CampaignRuns"));
 builder.Services.AddScoped<ICampaignRunService, CampaignRunService>();
+builder.Services.AddScoped<ICampaignSmsFileService, CampaignSmsFileService>();
 builder.Services.AddHostedService<CampaignRunWorker>();
 // One audience resolver shared by every channel (dialer push, WhatsApp, SMS).
 builder.Services.AddScoped<ICampaignAudienceService, CampaignAudienceService>();
@@ -175,6 +176,15 @@ builder.Services.AddScoped<ISmsProvider, TwilioSmsProvider>();
 // TataSms__WebhookSecret (Key Vault references), never appsettings.json.
 builder.Services.Configure<TataSmsSettings>(builder.Configuration.GetSection("TataSms"));
 builder.Services.AddScoped<ISmsProvider, TataSmsProvider>();
+// Tata Tele bulk SMS by Excel file ("TataBulk"). Client ID and secret: App Service settings TataBulkSms__ClientId and
+// TataBulkSms__Secret (Key Vault references), never appsettings.json. Redirects are not followed: a redirected upload
+// would lose its answer.
+builder.Services.Configure<TataBulkSmsSettings>(builder.Configuration.GetSection("TataBulkSms"));
+builder.Services.AddSingleton<TataBulkTokenCache>();
+builder.Services.AddHttpClient(TataBulkSmsProvider.ProviderName)
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddScoped<ISmsProvider, TataBulkSmsProvider>();
+builder.Services.AddScoped<ITataSmsTemplates, TataSmsTemplates>();
 builder.Services.AddScoped<ISmsProviderResolver, SmsProviderResolver>();
 builder.Services.AddScoped<ISmsService, SmsService>();
 

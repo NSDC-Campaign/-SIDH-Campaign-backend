@@ -13,9 +13,9 @@ namespace SIDH_Api.DTOs.Sms
         [StringLength(100, MinimumLength = 1)]
         public string ReferenceId { get; set; } = null!;
 
-        [Required]
-        [StringLength(1000, MinimumLength = 1)]
-        public string Message { get; set; } = null!;
+        /// <summary>Optional: Tata Tele sends the campaign's approved template, so this text is used only by gateways that take free text.</summary>
+        [StringLength(1000)]
+        public string Message { get; set; } = string.Empty;
 
         /// <summary>Optional specific provider id; the active SMS provider is used when omitted.</summary>
         public int? ProviderId { get; set; }

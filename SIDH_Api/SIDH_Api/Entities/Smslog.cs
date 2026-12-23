@@ -23,5 +23,8 @@ public partial class Smslog
 
     public string? ErrorMessage { get; set; }
 
+    /// <summary>The file this SMS was in (CampaignSmsFiles), when it was sent by file. MessageId is then the file's ID at Tata Tele.</summary>
+    public int? CampaignSmsFileId { get; set; }
+
     public virtual Campaign Campaign { get; set; } = null!;
 }

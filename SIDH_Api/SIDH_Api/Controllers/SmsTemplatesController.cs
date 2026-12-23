@@ -5,6 +5,7 @@ using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.SmsTemplates;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services;
 
 namespace SIDH_Api.Controllers
 {
@@ -24,6 +25,15 @@ namespace SIDH_Api.Controllers
         public async Task<IActionResult> GetTemplates(CancellationToken cancellationToken)
         {
             return ToActionResult(await _templates.GetTemplatesAsync(cancellationToken));
+        }
+
+        /// <summary>The approved templates from Tata Tele, for the campaign form. <c>refresh</c> asks Tata again at once.</summary>
+        [HttpGet("tata")]
+        public async Task<IActionResult> GetTataTemplates(
+            [FromServices] ITataSmsTemplates tata, [FromQuery] bool refresh, CancellationToken cancellationToken)
+        {
+            TataSmsTemplateList list = await tata.ListAsync(refresh, GetUserId(), cancellationToken);
+            return ToActionResult(ServiceResult<TataSmsTemplateList>.Ok(list, list.Reason ?? "Success"));
         }
 
         [HttpGet("{id:int}")]

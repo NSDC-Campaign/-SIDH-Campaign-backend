@@ -26,6 +26,12 @@ namespace SIDH_Api.DTOs.Campaigns
 
         public double DeliveryRate { get; set; }
 
+        /// <summary>People the campaign's message was submitted for (SMS has no delivery report).</summary>
+        public long SubmittedCount { get; set; }
+
+        /// <summary>People who opened their form link.</summary>
+        public long FormOpenedCount { get; set; }
+
         /// <summary>Recipients who answered the survey in full.</summary>
         public long FormSubmittedCount { get; set; }
 

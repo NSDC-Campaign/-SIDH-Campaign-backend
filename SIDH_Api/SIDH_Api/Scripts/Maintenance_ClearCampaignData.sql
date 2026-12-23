@@ -36,6 +36,7 @@
       IVRSLogs, DialerCalls               AuditLogs for users/forms/templates
       NumberFlags (wrong numbers)         DeletionLogs (retention/erasure history)
       DialerUploads (dialer pushes)       ContactSuppressions, unless asked (below)
+      CampaignRuns + CampaignSmsFiles
       Lifted legal holds on campaigns
       AuditLogs for campaign activity
 
@@ -116,6 +117,7 @@ IF @AlsoClearDoNotContact = 1
 -- Campaigns reference THEMSELVES through FK_Campaigns_SourceCampaign (a
 -- follow-up points at the campaign it follows). Break those links before the
 -- delete, or a campaign that is still referenced by another cannot go.
+IF OBJECT_ID('dbo.CampaignRuns', 'U') IS NOT NULL DELETE FROM dbo.CampaignRuns;   -- background sends and their SMS files (CampaignSmsFiles, cascade)
 UPDATE dbo.Campaigns
 SET SourceCampaignId = NULL,
     RootCampaignId   = NULL;

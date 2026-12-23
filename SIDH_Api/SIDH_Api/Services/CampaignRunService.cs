@@ -33,6 +33,7 @@ namespace SIDH_Api.Services
         private readonly IServiceScopeFactory _scopes;
         private readonly IAuditService _audit;
         private readonly ICampaignSkipService _skips;
+        private readonly ICampaignSmsFileService _files;
         private readonly CampaignRulesSettings _rules;
         private readonly CampaignRunSettings _settings;
         private readonly ILogger<CampaignRunService> _logger;
@@ -45,11 +46,13 @@ namespace SIDH_Api.Services
             IServiceScopeFactory scopes,
             IAuditService audit,
             ICampaignSkipService skips,
+            ICampaignSmsFileService files,
             IOptions<CampaignRulesSettings> rules,
             IOptions<CampaignRunSettings> settings,
             ILogger<CampaignRunService> logger)
         {
             _skips = skips;
+            _files = files;
             _db = db;
             _audience = audience;
             _sidh = sidh;
@@ -94,10 +97,16 @@ namespace SIDH_Api.Services
                     "This SMS campaign has no template. Select an SMS template on the campaign first.", StatusCodes.Status400BadRequest);
             }
 
-            if (await _sender.PlanAsync(campaign, cancellationToken) is null)
+            SmsFilePlanResult files = await _files.PlanAsync(campaign, cancellationToken);
+            if (files.Problem is not null)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(files.Problem, StatusCodes.Status400BadRequest);
+            }
+
+            if (!files.ByFile && await _sender.PlanAsync(campaign, cancellationToken) is null)
             {
                 return ServiceResult<CampaignRunResponse>.Fail(
-                    "The campaign's SMS template has no active language version, so nothing can be sent.", StatusCodes.Status400BadRequest);
+                    "One of the campaign's SMS templates has no active text, so nothing can be sent.", StatusCodes.Status400BadRequest);
             }
 
             request.ReferenceIds = Clean(request.ReferenceIds);
@@ -119,6 +128,13 @@ namespace SIDH_Api.Services
             {
                 return ServiceResult<CampaignRunResponse>.Fail(
                     "This campaign is already being sent. Resume or stop that send first.", StatusCodes.Status409Conflict);
+            }
+
+            // An earlier send (stopped meanwhile) may have a file nobody knows the outcome of: its people must not be sent
+            // to again before that is cleared up.
+            if (await _files.BlockedByFileAsync(campaignId, cancellationToken) is { } openFile)
+            {
+                return ServiceResult<CampaignRunResponse>.Fail(openFile, StatusCodes.Status409Conflict);
             }
 
             ResolvedAudience audience;
@@ -175,8 +191,45 @@ namespace SIDH_Api.Services
             await _audit.LogAsync(userId, "StartCampaignRun", nameof(CampaignRun), run.CampaignRunId.ToString(), cancellationToken);
             _logger.LogInformation("Campaign {CampaignId}: run {RunId} started for {Total} candidate(s).", campaignId, run.CampaignRunId, run.Total);
 
-            return ServiceResult<CampaignRunResponse>.Ok(ToResponse(run),
+            return ServiceResult<CampaignRunResponse>.Ok(await RespondAsync(run, cancellationToken),
                 $"Sending started for {run.Total:N0} candidate(s). It carries on in the background; you can close this page.");
+        }
+
+        public async Task<ServiceResult<CampaignSmsCountResponse>> CountAsync(
+            int campaignId, ExecuteCampaignRequest request, CancellationToken cancellationToken = default)
+        {
+            Campaign? campaign = await _db.Campaigns.AsNoTracking().FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
+            if (campaign is null)
+            {
+                return ServiceResult<CampaignSmsCountResponse>.Fail("Campaign not found.", StatusCodes.Status404NotFound);
+            }
+
+            SmsFilePlanResult files = await _files.PlanAsync(campaign, cancellationToken);
+            if (files.Plan is not { } plan)
+            {
+                return ServiceResult<CampaignSmsCountResponse>.Fail(
+                    files.Problem ?? "The active SMS gateway does not send files.", StatusCodes.Status400BadRequest);
+            }
+
+            request.ReferenceIds = request.SelectAll ? new List<string>() : Clean(request.ReferenceIds);
+            if (!request.SelectAll && request.ReferenceIds.Count == 0)
+            {
+                return ServiceResult<CampaignSmsCountResponse>.Fail(
+                    "Nobody is selected. Tick candidates, or choose Select all.", StatusCodes.Status400BadRequest);
+            }
+
+            ResolvedAudience audience;
+            try
+            {
+                audience = await _audience.ResolveAsync(campaign, request, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not resolve the audience to count campaign {CampaignId}.", campaignId);
+                return ServiceResult<CampaignSmsCountResponse>.Fail("Could not read the candidate list.", StatusCodes.Status502BadGateway);
+            }
+
+            return ServiceResult<CampaignSmsCountResponse>.Ok(await _files.CountAsync(plan, audience.Targets, cancellationToken));
         }
 
         public async Task<ServiceResult<CampaignRunResponse?>> GetCurrentAsync(int campaignId, CancellationToken cancellationToken = default)
@@ -185,14 +238,17 @@ namespace SIDH_Api.Services
                 .Where(r => r.CampaignId == campaignId)
                 .OrderByDescending(r => r.CampaignRunId)
                 .FirstOrDefaultAsync(cancellationToken);
-            return ServiceResult<CampaignRunResponse?>.Ok(run is null ? null : ToResponse(run));
+            return ServiceResult<CampaignRunResponse?>.Ok(run is null ? null : await RespondAsync(run, cancellationToken));
         }
+
+        private async Task<CampaignRunResponse> RespondAsync(CampaignRun run, CancellationToken cancellationToken) =>
+            ToResponse(run, await _files.GetProgressAsync(run.CampaignRunId, cancellationToken));
 
         public Task<ServiceResult<CampaignRunResponse>> PauseAsync(int campaignId, int runId, int userId, CancellationToken cancellationToken = default) =>
             ChangeAsync(campaignId, runId, userId, "PauseCampaignRun", CampaignRunStatus.CanPause, run =>
             {
                 run.Status = CampaignRunStatus.Paused;
-                return "Paused. Sending stops after the current batch; Resume carries on with those not yet sent.";
+                return "Paused. A file already being uploaded still goes out; Resume carries on with those not yet sent.";
             }, cancellationToken);
 
         public Task<ServiceResult<CampaignRunResponse>> ResumeAsync(int campaignId, int runId, int userId, CancellationToken cancellationToken = default) =>
@@ -238,13 +294,18 @@ namespace SIDH_Api.Services
                 {
                     return ServiceResult<CampaignRunResponse>.Fail(CampaignStatus.SendBlockedMessage(campaign?.Status), StatusCodes.Status409Conflict);
                 }
+
+                if (await _files.BlockedByFileAsync(campaignId, cancellationToken) is { } openFile)
+                {
+                    return ServiceResult<CampaignRunResponse>.Fail(openFile, StatusCodes.Status409Conflict);
+                }
             }
 
             string message = apply(run);
             run.UpdatedDate = DateTime.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
             await _audit.LogAsync(userId, auditAction, nameof(CampaignRun), runId.ToString(), cancellationToken);
-            return ServiceResult<CampaignRunResponse>.Ok(ToResponse(run), message);
+            return ServiceResult<CampaignRunResponse>.Ok(await RespondAsync(run, cancellationToken), message);
         }
 
         // ------------------------------------------------------------------ worker
@@ -329,14 +390,35 @@ namespace SIDH_Api.Services
                 return;
             }
 
-            SmsSendPlan? plan = await _sender.PlanAsync(campaign, stoppingToken);
-            if (plan is null)
+            ExecuteCampaignRequest request = JsonSerializer.Deserialize<ExecuteCampaignRequest>(run.RequestJson, Json) ?? new ExecuteCampaignRequest();
+
+            // A file left over from a worker that stopped: a half-built one is dropped, an uploaded one without an answer
+            // holds the run until an operator has checked it.
+            if (await _files.RecoverAsync(runId, stoppingToken) is { } openFile)
             {
-                await HaltAsync(runId, owner, "The campaign's SMS template has no active language version.");
+                await HaltAsync(runId, owner, openFile);
                 return;
             }
 
-            ExecuteCampaignRequest request = JsonSerializer.Deserialize<ExecuteCampaignRequest>(run.RequestJson, Json) ?? new ExecuteCampaignRequest();
+            SmsFilePlanResult files = await _files.PlanAsync(campaign, stoppingToken);
+            if (files.Problem is not null)
+            {
+                await HaltAsync(runId, owner, files.Problem);
+                return;
+            }
+
+            if (files.Plan is not null)
+            {
+                await SendFilesAsync(run, campaign, files.Plan, request, owner, stoppingToken);
+                return;
+            }
+
+            SmsSendPlan? plan = await _sender.PlanAsync(campaign, stoppingToken);
+            if (plan is null)
+            {
+                await HaltAsync(runId, owner, "One of the campaign's SMS templates has no active text.");
+                return;
+            }
 
             // Only reference IDs are kept for the hours a send can take; each batch is looked up in the list held at
             // the time (see the loop).
@@ -409,6 +491,47 @@ namespace SIDH_Api.Services
                 }
             }
 
+            await CompleteAsync(runId, run.CampaignId);
+        }
+
+        /// <summary>Sends the run as Excel files (see CampaignSmsFileService).</summary>
+        private async Task SendFilesAsync(
+            CampaignRun run, Campaign campaign, SmsFilePlan plan, ExecuteCampaignRequest request, string owner, CancellationToken stoppingToken)
+        {
+            int runId = run.CampaignRunId;
+            List<string> queue = await PrepareQueueAsync(run, campaign, request, stoppingToken);
+            (SmsFileRunEnd end, string? reason) = await _files.SendAsync(run, campaign, plan, request, queue, owner, stoppingToken);
+            switch (end)
+            {
+                case SmsFileRunEnd.Done:
+                    await CompleteAsync(runId, run.CampaignId);
+                    break;
+
+                case SmsFileRunEnd.Halted:
+                    _logger.LogError("Run {RunId} (campaign {CampaignId}) halted: {Reason}", runId, run.CampaignId, reason);
+                    await HaltAsync(runId, owner, reason ?? "The SMS gateway refused to send.");
+                    break;
+
+                default:
+                    // Let go because the campaign itself was stopped on its page: the run says so. Otherwise it was
+                    // paused or stopped here, or the server is shutting down and another worker takes it up.
+                    string? campaignStatus = await _db.Campaigns.AsNoTracking()
+                        .Where(c => c.CampaignId == run.CampaignId).Select(c => c.Status).FirstOrDefaultAsync(CancellationToken.None);
+                    if (!CampaignStatus.CanSend(campaignStatus))
+                    {
+                        await HaltAsync(runId, owner, CampaignStatus.SendBlockedMessage(campaignStatus));
+                    }
+                    else
+                    {
+                        await ReleaseAsync(runId, owner, null);
+                    }
+
+                    break;
+            }
+        }
+
+        private async Task CompleteAsync(int runId, int campaignId)
+        {
             DateTime finished = DateTime.UtcNow;
             await _db.CampaignRuns
                 .Where(r => r.CampaignRunId == runId && r.Status == CampaignRunStatus.Running)
@@ -417,7 +540,7 @@ namespace SIDH_Api.Services
                     .SetProperty(r => r.UpdatedDate, finished)
                     .SetProperty(r => r.LeaseOwner, (string?)null)
                     .SetProperty(r => r.LeaseUntil, (DateTime?)null), CancellationToken.None);
-            _logger.LogInformation("Run {RunId} (campaign {CampaignId}) completed.", runId, run.CampaignId);
+            _logger.LogInformation("Run {RunId} (campaign {CampaignId}) completed.", runId, campaignId);
         }
 
         /// <summary>
@@ -565,7 +688,53 @@ namespace SIDH_Api.Services
                 .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-        public static CampaignRunResponse ToResponse(CampaignRun run)
+        /// <summary>
+        /// About how many files the send takes in all: those not refused, plus the people left over at so many a file.
+        /// </summary>
+        public static int ExpectedFiles(IReadOnlyCollection<CampaignSmsFile> files, int remaining, int peoplePerFile, int languages = 1)
+        {
+            List<CampaignSmsFile> kept = files.Where(f => f.Status != SmsFileStatus.Failed).ToList();
+            int notBegun = Math.Max(0, languages - kept.Select(f => f.Language).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+            // People in a file still being built or waiting for an answer are not counted as sent yet.
+            CampaignSmsFile? building = kept.FirstOrDefault(f => f.Status == SmsFileStatus.Preparing && f.UploadStartedDate is null);
+            int placed = kept.Where(f => f.Status != SmsFileStatus.Submitted && f != building).Sum(f => f.PeopleCount);
+            int left = Math.Max(0, remaining - placed);
+            int more = (int)Math.Ceiling(left / (double)Math.Max(1, peoplePerFile));
+            // A file has one language, so each language not begun yet needs at least one more.
+            int least = (building is null ? 0 : 1) + (left > 0 ? notBegun : 0);
+            return kept.Count - (building is null ? 0 : 1) + Math.Max(more, least);
+        }
+
+        public static CampaignRunResponse ToResponse(CampaignRun run, SmsFileProgress? progress = null)
+        {
+            CampaignRunResponse response = Summarise(run);
+            if (progress is null || (progress.Files.Count == 0 && progress.PeoplePerFile is null))
+            {
+                return response;
+            }
+
+            response.ByFile = true;
+            response.FilesSubmitted = progress.Files.Count(f => f.Status == SmsFileStatus.Submitted);
+            response.FilesExpected = CampaignRunStatus.IsActive(run.Status) && progress.PeoplePerFile is int perFile
+                ? ExpectedFiles(progress.Files, response.Remaining, perFile, progress.Languages)
+                : progress.Files.Count(f => f.Status != SmsFileStatus.Failed);
+            response.Files = progress.Files.Select(f => new CampaignSmsFileResponse
+            {
+                FileId = f.CampaignSmsFileId,
+                FileNumber = f.FileNumber,
+                Language = progress.LanguageNames?.GetValueOrDefault(f.Language.Trim()) ?? f.Language,
+                Status = f.Status == SmsFileStatus.Preparing && f.UploadStartedDate is not null ? "Uploading" : f.Status,
+                PeopleCount = f.PeopleCount,
+                ProviderCampaignId = f.ProviderCampaignId,
+                ErrorMessage = f.ErrorMessage,
+                UploadStartedDate = f.UploadStartedDate is DateTime u ? Utc(u) : null,
+                SubmittedDate = f.SubmittedDate is DateTime s ? Utc(s) : null,
+            }).ToList();
+            return response;
+        }
+
+        private static CampaignRunResponse Summarise(CampaignRun run)
         {
             int done = run.Sent + run.Failed + run.NotSent;
             int total = Math.Max(run.Total, done);

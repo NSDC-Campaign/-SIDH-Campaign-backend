@@ -12,6 +12,10 @@ namespace SIDH_Api.Interfaces
         Task<ServiceResult<CampaignRunResponse>> StartAsync(
             int campaignId, ExecuteCampaignRequest request, int userId, CancellationToken cancellationToken = default);
 
+        /// <summary>How many people the same request would send to in each language. Sends nothing.</summary>
+        Task<ServiceResult<CampaignSmsCountResponse>> CountAsync(
+            int campaignId, ExecuteCampaignRequest request, CancellationToken cancellationToken = default);
+
         /// <summary>The campaign's newest run, or null data when it has none.</summary>
         Task<ServiceResult<CampaignRunResponse?>> GetCurrentAsync(int campaignId, CancellationToken cancellationToken = default);
 

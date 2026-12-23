@@ -55,6 +55,7 @@ namespace SIDH_Api.Services
                             TemplateContent = l.TemplateContent,
                             IsActive = l.IsActive,
                             ProviderTemplateName = l.ProviderTemplateName,
+                            DltTemplateId = l.DltTemplateId,
                         })
                         .ToList(),
                 })
@@ -112,7 +113,8 @@ namespace SIDH_Api.Services
                 return ServiceResult<string>.Fail("Template not found.", StatusCodes.Status404NotFound);
             }
 
-            if (await _db.Campaigns.AnyAsync(c => c.SmsTemplateId == templateId, cancellationToken))
+            if (await _db.Campaigns.AnyAsync(
+                    c => c.SmsTemplateId == templateId || c.CampaignSmsTemplates.Any(t => t.TemplateId == templateId), cancellationToken))
             {
                 return ServiceResult<string>.Fail("This template is used by one or more campaigns and cannot be deleted.", StatusCodes.Status409Conflict);
             }
@@ -215,6 +217,12 @@ namespace SIDH_Api.Services
                 variant.ProviderTemplateName = name.Length == 0 ? null : name;
             }
 
+            if (request.DltTemplateId is not null)
+            {
+                string dltId = request.DltTemplateId.Trim();
+                variant.DltTemplateId = dltId.Length == 0 ? null : dltId;
+            }
+
             await _db.SaveChangesAsync(cancellationToken);
             await _audit.LogAsync(userId, "UpsertSmsTemplateLanguage", nameof(SmsTemplateLanguage), variant.TemplateLanguageId.ToString(), cancellationToken);
 
@@ -273,6 +281,7 @@ namespace SIDH_Api.Services
                             TemplateContent = l.TemplateContent,
                             IsActive = l.IsActive,
                             ProviderTemplateName = l.ProviderTemplateName,
+                            DltTemplateId = l.DltTemplateId,
                         })
                         .ToList(),
                 });

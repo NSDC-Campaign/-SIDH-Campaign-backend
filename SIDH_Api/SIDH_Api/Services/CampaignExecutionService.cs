@@ -40,6 +40,7 @@ namespace SIDH_Api.Services
         private readonly INumberFlagService _flags;
         private readonly CampaignRulesSettings _rules;
         private readonly ISmsCampaignSender _smsSender;
+        private readonly ISmsProviderResolver _smsProviders;
         private readonly ILogger<CampaignExecutionService> _logger;
 
         public CampaignExecutionService(
@@ -61,6 +62,7 @@ namespace SIDH_Api.Services
             INumberFlagService flags,
             IOptions<CampaignRulesSettings> rules,
             ISmsCampaignSender smsSender,
+            ISmsProviderResolver smsProviders,
             ILogger<CampaignExecutionService> logger)
         {
             _db = db;
@@ -81,6 +83,7 @@ namespace SIDH_Api.Services
             _flags = flags;
             _rules = rules.Value;
             _smsSender = smsSender;
+            _smsProviders = smsProviders;
             _logger = logger;
         }
 
@@ -168,6 +171,14 @@ namespace SIDH_Api.Services
             if (Is(channel, CampaignChannel.Sms) && request.ReferenceIds is not { Count: > 0 })
             {
                 return ServiceResult<CampaignExecutionResult>.Fail(SmsService.NoSelectionMessage, StatusCodes.Status400BadRequest);
+            }
+
+            // A gateway that takes files gets them from the background run: one by one here, each person would become a
+            // separate campaign at Tata Tele.
+            if (Is(channel, CampaignChannel.Sms)
+                && (await _smsProviders.ResolveAsync(request.ProviderId, cancellationToken)).Provider is IBulkSmsProvider)
+            {
+                return ServiceResult<CampaignExecutionResult>.Fail(SmsService.UseCampaignPageMessage, StatusCodes.Status400BadRequest);
             }
 
             // --- Resolve the target reference ids: the operator's selection, or all

@@ -10,12 +10,14 @@ using SIDH_Api.Interfaces;
 namespace SIDH_Api.Services
 {
     /// <summary>What a campaign's SMS needs that is the same for every candidate: read once per send, not per message.</summary>
+    /// <param name="OwnTemplates">The campaign has a template per language, so there is no fallback to English.</param>
     public sealed record SmsSendPlan(
         int CampaignId,
         IReadOnlyDictionary<string, string> TemplateLanguages,
         IReadOnlyDictionary<string, string?> StateLanguages,
         string BaseUrl,
-        string? ShortLinkBase = null);
+        string? ShortLinkBase = null,
+        bool OwnTemplates = false);
 
     public enum SmsSendOutcomeKind
     {
@@ -51,6 +53,7 @@ namespace SIDH_Api.Services
 
     public sealed class SmsCampaignSender : ISmsCampaignSender
     {
+        private readonly SidhContext _db;
         private readonly ISmsService _sms;
         private readonly ISmsTemplateService _templates;
         private readonly IStateService _states;
@@ -59,6 +62,7 @@ namespace SIDH_Api.Services
         private readonly AppSettings _app;
 
         public SmsCampaignSender(
+            SidhContext db,
             ISmsService sms,
             ISmsTemplateService templates,
             IStateService states,
@@ -66,6 +70,7 @@ namespace SIDH_Api.Services
             ICampaignRecipientService recipients,
             IOptions<AppSettings> app)
         {
+            _db = db;
             _sms = sms;
             _templates = templates;
             _states = states;
@@ -82,6 +87,19 @@ namespace SIDH_Api.Services
             }
 
             IReadOnlyDictionary<string, string> languages = await _templates.GetActiveLanguageMapAsync(templateId, cancellationToken);
+
+            // A template per language: each person gets the one of their language (see SmsLanguage).
+            List<CampaignSmsText> chosen = await CampaignSmsText.LoadAsync(_db, campaign.CampaignId, cancellationToken);
+            if (chosen.Any(c => c.Text is null))
+            {
+                return null;
+            }
+
+            if (chosen.Count > 0)
+            {
+                languages = chosen.ToDictionary(c => c.Language, c => c.Text!.TemplateContent, StringComparer.OrdinalIgnoreCase);
+            }
+
             if (languages.Count == 0)
             {
                 return null;
@@ -89,7 +107,7 @@ namespace SIDH_Api.Services
 
             IReadOnlyDictionary<string, string?> stateLanguages = await _states.GetStateLanguageMapAsync(cancellationToken);
             return new SmsSendPlan(
-                campaign.CampaignId, languages, stateLanguages, (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/'), _app.ShortLinkBase);
+                campaign.CampaignId, languages, stateLanguages, (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/'), _app.ShortLinkBase, chosen.Count > 0);
         }
 
         public async Task<SmsSendOutcome> SendAsync(
@@ -98,13 +116,14 @@ namespace SIDH_Api.Services
             // Their language: preferred, else their state's (see CandidateLanguage).
             // The language the message is really sent in (falling back to English) is recorded on the recipient, so the
             // candidate's form opens in the same one.
-            string language = CandidateLanguage.Resolve(candidate, plan.StateLanguages);
+            string language = (plan.OwnTemplates ? SmsLanguage.For(candidate, plan.TemplateLanguages.Keys.ToList(), plan.StateLanguages) : null)
+                ?? CandidateLanguage.Resolve(candidate, plan.StateLanguages);
             string actualLanguage;
             if (plan.TemplateLanguages.TryGetValue(language, out string? content))
             {
                 actualLanguage = language;
             }
-            else if (plan.TemplateLanguages.TryGetValue("en", out content))
+            else if (!plan.OwnTemplates && plan.TemplateLanguages.TryGetValue("en", out content))
             {
                 actualLanguage = "en";
             }
@@ -112,7 +131,9 @@ namespace SIDH_Api.Services
             {
                 // No variant for them: the recipient is still recorded (with the language they needed).
                 await _recipients.EnsureRecipientAsync(plan.CampaignId, candidate.ReferenceId, userId, language, cancellationToken);
-                return new SmsSendOutcome(SmsSendOutcomeKind.NotSent, $"The SMS template has no '{language}' or English version.", SkipReason.NotSent);
+                return new SmsSendOutcome(SmsSendOutcomeKind.NotSent, plan.OwnTemplates
+                    ? "This campaign has no SMS in their language."
+                    : $"The SMS template has no '{language}' or English version.", SkipReason.NotSent);
             }
 
             // Create/reuse the recipient (secure token) BEFORE rendering {{FormLink}}.

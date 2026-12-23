@@ -182,6 +182,17 @@ namespace SIDH_Api.Helpers
                 }
             }
 
+            if (string.Equals(configuration["Sms:Provider"], "TataBulk", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string name in new[] { "ClientId", "Secret", "SenderAddr", "PeId" })
+                {
+                    if (string.IsNullOrWhiteSpace(configuration[$"TataBulkSms:{name}"]))
+                    {
+                        warnings.Add($"Sms:Provider is TataBulk but TataBulkSms:{name} is not set, so no SMS can be sent.");
+                    }
+                }
+            }
+
             if (string.Equals(configuration["WhatsApp:Provider"], "TataTele", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(configuration["TataWhatsApp:ApiKey"]))

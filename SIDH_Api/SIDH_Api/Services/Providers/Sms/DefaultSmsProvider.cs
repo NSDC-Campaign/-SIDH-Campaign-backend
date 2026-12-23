@@ -11,8 +11,10 @@ namespace SIDH_Api.Services.Providers.Sms
     /// live account. Replace/extend by adding another <see cref="ISmsProvider"/>
     /// whose <see cref="Name"/> matches the CommunicationProvider row and POSTing
     /// to <c>configuration.BaseUrl</c> with its credentials.
+    ///
+    /// It takes files as Tata Tele does, so a campaign's file send can be tried in full without a real SMS.
     /// </summary>
-    public class DefaultSmsProvider : ISmsProvider
+    public class DefaultSmsProvider : IBulkSmsProvider
     {
         public const string ProviderName = "Default";
 
@@ -24,6 +26,27 @@ namespace SIDH_Api.Services.Providers.Sms
         }
 
         public string Name => ProviderName;
+
+        public int PeoplePerFile => new TataBulkSmsSettings().EffectivePeoplePerFile;
+
+        public long MaxFileBytes => new TataBulkSmsSettings().EffectiveMaxFileBytes;
+
+        public TimeSpan UploadTimeout => TimeSpan.FromMinutes(1);
+
+        public string? SetupProblem => null;
+
+        public Task<(BulkSmsTemplate? Template, string? Error)> CheckTemplateAsync(
+            BulkSmsTemplate template, CancellationToken cancellationToken = default) =>
+            Task.FromResult<(BulkSmsTemplate?, string?)>((template, null));
+
+        public Task<BulkSmsResult> SendFileAsync(
+            BulkSmsTemplate template, byte[] file, string fileName, CancellationToken cancellationToken = default)
+        {
+            string id = $"simulated-{Guid.NewGuid()}";
+            _logger.LogInformation("Simulated SMS file {File} ({Kb} KB) accepted as {CampaignId}; nobody was sent anything.",
+                fileName, file.Length / 1024, id);
+            return Task.FromResult(new BulkSmsResult(BulkSmsOutcome.Accepted, id));
+        }
 
         public Task<SmsProviderResult> SendAsync(
             SmsProviderMessage message,

@@ -25,6 +25,9 @@ namespace SIDH_Api.DTOs.Campaigns
 
         public List<int> StateIds { get; set; } = new();
 
+        /// <summary>SMS only: the template of each language it is sent in; empty when not chosen yet.</summary>
+        public List<CampaignSmsTemplateChoice> SmsTemplates { get; set; } = new();
+
         /// <summary>Target languages ("hi", "bn"); empty = any language.</summary>
         public List<string> LanguageCodes { get; set; } = new();
 

@@ -6,6 +6,7 @@ using SIDH_Api.DTOs.Common;
 using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Providers.Sms;
 
 namespace SIDH_Api.Services
 {
@@ -154,6 +155,12 @@ namespace SIDH_Api.Services
 
             List<int> stateIds = await ValidStateIdsAsync(request.StateIds, cancellationToken);
             List<string> languageCodes = await ValidLanguageCodesAsync(request.LanguageCodes, cancellationToken);
+            (string? smsError, List<CampaignSmsTemplate> smsTemplates) = await ResolveSmsTemplatesAsync(
+                channel, request.SmsTemplates, request.SmsTemplateId, stateIds, languageCodes, existing: null, cancellationToken);
+            if (smsError is not null)
+            {
+                return ServiceResult<CampaignDetailResponse>.Fail(smsError, StatusCodes.Status400BadRequest);
+            }
 
             var campaign = new Campaign
             {
@@ -166,7 +173,8 @@ namespace SIDH_Api.Services
                 CreatedBy = userId > 0 ? userId : null,
                 CreatedDate = DateTime.UtcNow,
                 FormId = request.FormId,
-                SmsTemplateId = request.SmsTemplateId,
+                SmsTemplateId = smsTemplates.FirstOrDefault()?.TemplateId ?? request.SmsTemplateId,
+                CampaignSmsTemplates = smsTemplates,
                 DialerCampaignName = string.IsNullOrWhiteSpace(request.DialerCampaignName)
                     ? null
                     : request.DialerCampaignName.Trim(),
@@ -269,6 +277,29 @@ namespace SIDH_Api.Services
             }
 
             List<int> stateIds = await ValidStateIdsAsync(request.StateIds, cancellationToken);
+            List<string> languageCodes = await ValidLanguageCodesAsync(request.LanguageCodes, cancellationToken);
+            (string? smsError, List<CampaignSmsTemplate> smsTemplates) = await ResolveSmsTemplatesAsync(
+                channel, request.SmsTemplates, request.SmsTemplateId, stateIds, languageCodes, campaign, cancellationToken);
+            if (smsError is not null)
+            {
+                return ServiceResult<CampaignDetailResponse>.Fail(smsError, StatusCodes.Status400BadRequest);
+            }
+
+            // Half the people must not get one message and half another.
+            int? smsTemplateId = smsTemplates.FirstOrDefault()?.TemplateId ?? request.SmsTemplateId;
+            List<CampaignSmsTemplate> currentTemplates = await _db.CampaignSmsTemplates
+                .Where(t => t.CampaignId == campaignId).ToListAsync(cancellationToken);
+            bool templatesChanged = !currentTemplates.Select(t => (t.Language.Trim(), t.TemplateId)).ToHashSet()
+                .SetEquals(smsTemplates.Select(t => (t.Language, t.TemplateId)));
+            bool messageChanged = campaign.SmsTemplateId != smsTemplateId || templatesChanged
+                || !string.Equals(campaign.Channel, channel, StringComparison.OrdinalIgnoreCase);
+            if (messageChanged && await _db.CampaignRuns.AnyAsync(
+                    r => r.CampaignId == campaignId && CampaignRunStatus.Active.Contains(r.Status), cancellationToken))
+            {
+                return ServiceResult<CampaignDetailResponse>.Fail(
+                    "This campaign is being sent, so its channel, languages and SMS templates cannot be changed. Stop the send first.",
+                    StatusCodes.Status409Conflict);
+            }
 
             bool basisChanged = lawfulBasis != campaign.LawfulBasis || messageClass != campaign.MessageClass;
             campaign.LawfulBasis = lawfulBasis;
@@ -281,7 +312,29 @@ namespace SIDH_Api.Services
             campaign.CampaignName = request.CampaignName.Trim();
             campaign.Channel = channel;
             campaign.FormId = request.FormId;
-            campaign.SmsTemplateId = request.SmsTemplateId;
+            campaign.SmsTemplateId = smsTemplateId;
+            if (templatesChanged)
+            {
+                foreach (CampaignSmsTemplate gone in currentTemplates.Where(t => smsTemplates.All(n => n.Language != t.Language.Trim())))
+                {
+                    _db.CampaignSmsTemplates.Remove(gone);
+                }
+
+                foreach (CampaignSmsTemplate wanted in smsTemplates)
+                {
+                    CampaignSmsTemplate? row = currentTemplates.FirstOrDefault(t => t.Language.Trim() == wanted.Language);
+                    if (row is null)
+                    {
+                        wanted.CampaignId = campaignId;
+                        _db.CampaignSmsTemplates.Add(wanted);
+                    }
+                    else
+                    {
+                        row.TemplateId = wanted.TemplateId;
+                    }
+                }
+            }
+
             campaign.DialerCampaignName = string.IsNullOrWhiteSpace(request.DialerCampaignName)
                 ? null
                 : request.DialerCampaignName.Trim();
@@ -300,9 +353,9 @@ namespace SIDH_Api.Services
             }
 
             // Replace the target languages, unless the request leaves them out (an older screen): then they stay.
-            if (request.LanguageCodes is not null)
+            // With SMS templates they were checked above together with the states, so they are always replaced.
+            if (request.LanguageCodes is not null || smsTemplates.Count > 0)
             {
-                List<string> languageCodes = await ValidLanguageCodesAsync(request.LanguageCodes, cancellationToken);
                 List<CampaignLanguage> existingLanguages = await _db.CampaignLanguages
                     .Where(cl => cl.CampaignId == campaignId).ToListAsync(cancellationToken);
                 _db.CampaignLanguages.RemoveRange(existingLanguages);
@@ -342,7 +395,8 @@ namespace SIDH_Api.Services
                 || await _db.WhatsAppLogs.AnyAsync(w => w.CampaignId == campaignId, cancellationToken)
                 || await _db.Ivrslogs.AnyAsync(i => i.CampaignId == campaignId, cancellationToken)
                 || await _db.DialerCalls.AnyAsync(d => d.CampaignId == campaignId, cancellationToken)
-                || await _db.FormResponses.AnyAsync(f => f.CampaignId == campaignId, cancellationToken);
+                || await _db.FormResponses.AnyAsync(f => f.CampaignId == campaignId, cancellationToken)
+                || await _db.CampaignRuns.AnyAsync(r => r.CampaignId == campaignId, cancellationToken);
 
             if (hasActivity)
             {
@@ -350,6 +404,10 @@ namespace SIDH_Api.Services
                     "Cannot delete a campaign that has recipients or channel activity.", StatusCodes.Status409Conflict);
             }
 
+            // A test SMS leaves only its stand-in recipients, which are no reason to keep the campaign.
+            await _db.CampaignRecipients.IgnoreQueryFilters()
+                .Where(r => r.CampaignId == campaignId && r.ReferenceId.StartsWith(TestRecipient.Prefix))
+                .ExecuteDeleteAsync(cancellationToken);
             _db.Campaigns.Remove(campaign);
             await _db.SaveChangesAsync(cancellationToken);
 
@@ -439,6 +497,12 @@ namespace SIDH_Api.Services
                 .Select(g => new CampaignBreakdownItem { Label = g.Key, Value = (long)g.Count() })
                 .ToListAsync(cancellationToken);
 
+            // People, not messages: for SMS there is no delivery report, so these two and the responses are what is known.
+            long submittedPeople = await _db.CampaignRecipients.LongCountAsync(
+                r => r.CampaignId == campaignId && r.SentDate != null, cancellationToken);
+            long openedPeople = await _db.FormOpens.Where(o => o.CampaignId == campaignId)
+                .Select(o => o.ReferenceId).Distinct().LongCountAsync(cancellationToken);
+
             List<CampaignHistoryEntry> recentHistory = await HistoryQuery(campaignId).Take(10).ToListAsync(cancellationToken);
 
             // Agents' dialer calls (agent-assisted campaigns): how they ended and what the agents recorded.
@@ -464,6 +528,8 @@ namespace SIDH_Api.Services
                 FormResponseCount = formResponseCount,
                 DeliveredCount = delivered,
                 DeliveryRate = Percent(delivered, deliverable),
+                SubmittedCount = submittedPeople,
+                FormOpenedCount = openedPeople,
                 FormSubmittedCount = formSubmitted,
                 FormSubmissionRate = Percent(formSubmitted, recipientCount),
                 FormClosedCount = formClosedCount,
@@ -793,6 +859,79 @@ namespace SIDH_Api.Services
                 CampaignAudience.IsSeriesFilter(mode) && request.IncludeNewCandidates));
         }
 
+        /// <summary>
+        /// An SMS campaign needs people to send to (states or languages) and, for every language those people can get, an
+        /// approved template. By language, that is each target language; by state, each language of the chosen states.
+        /// Empty on other channels.
+        /// </summary>
+        private async Task<(string? Error, List<CampaignSmsTemplate> Templates)> ResolveSmsTemplatesAsync(
+            string channel, List<CampaignSmsTemplateChoice>? choices, int? templateId, List<int> stateIds, List<string> languageCodes,
+            Campaign? existing, CancellationToken cancellationToken)
+        {
+            var none = new List<CampaignSmsTemplate>();
+            if (!string.Equals(channel, CampaignChannel.Sms, StringComparison.OrdinalIgnoreCase))
+            {
+                return (null, none);
+            }
+
+            // A campaign from before templates were kept per language can still be edited without them; it cannot be sent.
+            choices ??= new List<CampaignSmsTemplateChoice>();
+            if (choices.Count == 0 && existing is not null && templateId == existing.SmsTemplateId
+                && string.Equals(existing.Channel, CampaignChannel.Sms, StringComparison.OrdinalIgnoreCase)
+                && !await _db.CampaignSmsTemplates.AnyAsync(t => t.CampaignId == existing.CampaignId, cancellationToken))
+            {
+                return (null, none);
+            }
+
+            if (stateIds.Count == 0 && languageCodes.Count == 0)
+            {
+                return ("Choose at least one state, or choose people by language, for this SMS campaign.", none);
+            }
+
+            List<string> needed = languageCodes;
+            if (needed.Count == 0)
+            {
+                List<string?> ofStates = await _db.States.AsNoTracking().Where(s => stateIds.Contains(s.StateId))
+                    .Select(s => s.LanguageCode).ToListAsync(cancellationToken);
+                needed = ofStates.Select(code => string.IsNullOrWhiteSpace(code) ? "en" : code.Trim().ToLowerInvariant()).Distinct().ToList();
+            }
+
+            List<int> ids = choices.Select(c => c.TemplateId).Distinct().ToList();
+            List<SmsTemplateLanguage> texts = await _db.SmsTemplateLanguages.AsNoTracking()
+                .Where(l => ids.Contains(l.TemplateId) && l.IsActive).ToListAsync(cancellationToken);
+            var templates = new List<CampaignSmsTemplate>(needed.Count);
+            foreach (string language in needed.OrderBy(code => code, StringComparer.Ordinal))
+            {
+                List<int> chosen = choices.Where(c => string.Equals(c.Language?.Trim(), language, StringComparison.OrdinalIgnoreCase))
+                    .Select(c => c.TemplateId).Distinct().ToList();
+                if (chosen.Count != 1)
+                {
+                    return ($"Choose one SMS template for language '{language}'.", none);
+                }
+
+                SmsTemplateLanguage? text = texts.FirstOrDefault(l => l.TemplateId == chosen[0]
+                    && string.Equals(l.Language.Trim(), language, StringComparison.OrdinalIgnoreCase));
+                if (text is null)
+                {
+                    return ($"The SMS template chosen for language '{language}' has no active text in it.", none);
+                }
+
+                if (string.IsNullOrWhiteSpace(text.DltTemplateId))
+                {
+                    return ($"The SMS template chosen for language '{language}' has no DLT template ID. Choose one from Tata Tele's list.", none);
+                }
+
+                if (TataBulkSmsProvider.TextProblem(text.TemplateContent) is { } problem)
+                {
+                    return ($"The SMS template chosen for language '{language}' cannot be used: {problem}.", none);
+                }
+
+                templates.Add(new CampaignSmsTemplate { Language = language, TemplateId = text.TemplateId });
+            }
+
+            return (null, templates);
+        }
+
         private Task<CampaignDetailResponse?> BuildDetailAsync(int campaignId, CancellationToken cancellationToken) =>
             _db.Campaigns.AsNoTracking()
                 .Where(c => c.CampaignId == campaignId)
@@ -809,6 +948,8 @@ namespace SIDH_Api.Services
                     SmsTemplateId = c.SmsTemplateId,
                     SmsTemplateName = c.SmsTemplate != null ? c.SmsTemplate.TemplateName : null,
                     StateIds = c.CampaignStates.Select(cs => cs.StateId).ToList(),
+                    SmsTemplates = c.CampaignSmsTemplates.OrderBy(t => t.Language)
+                        .Select(t => new CampaignSmsTemplateChoice { Language = t.Language, TemplateId = t.TemplateId }).ToList(),
                     LanguageCodes = c.CampaignLanguages.Select(cl => cl.LanguageCode).OrderBy(code => code).ToList(),
                     DialerCampaignName = c.DialerCampaignName,
                     SourceCampaignId = c.SourceCampaignId,

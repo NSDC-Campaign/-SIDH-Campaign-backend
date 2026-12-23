@@ -74,6 +74,9 @@ public partial class Campaign
 
     public virtual ICollection<CampaignLanguage> CampaignLanguages { get; set; } = new List<CampaignLanguage>();
 
+    /// <summary>SMS only: the template of each language it is sent in. <see cref="SmsTemplateId"/> is then the first of them.</summary>
+    public virtual ICollection<CampaignSmsTemplate> CampaignSmsTemplates { get; set; } = new List<CampaignSmsTemplate>();
+
     public virtual User? CreatedByNavigation { get; set; }
 
     /// <summary>The campaign named by <see cref="SourceCampaignId"/>.</summary>

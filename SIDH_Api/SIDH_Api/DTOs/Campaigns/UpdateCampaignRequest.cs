@@ -28,6 +28,12 @@ namespace SIDH_Api.DTOs.Campaigns
         /// <summary>The SMS template used to personalise messages (references SMSTemplateMaster).</summary>
         public int? SmsTemplateId { get; set; }
 
+        /// <summary>
+        /// SMS only: the template for each language the campaign needs. By language, that is each of LanguageCodes; by
+        /// state, each language of the chosen states.
+        /// </summary>
+        public List<CampaignSmsTemplateChoice>? SmsTemplates { get; set; }
+
         /// <summary>States this campaign targets; only candidates in these states receive messages.</summary>
         public List<int>? StateIds { get; set; }
 

@@ -23,5 +23,8 @@ public partial class SmsTemplateLanguage
     /// </summary>
     public string? ProviderTemplateName { get; set; }
 
+    /// <summary>DLT template ID of this language. An SMS campaign can be sent only in a language that has one (Scripts/2026-12-23_BulkSmsFiles.sql).</summary>
+    public string? DltTemplateId { get; set; }
+
     public virtual SmsTemplateMaster Template { get; set; } = null!;
 }

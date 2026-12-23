@@ -148,6 +148,40 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await runs.StopAsync(id, runId, GetUserId(), cancellationToken));
         }
 
+        /// <summary>How many people an SMS send reaches in each language, for the same request as the send. Sends nothing.</summary>
+        [HttpPost("{id:int}/sms-count")]
+        public async Task<IActionResult> CountSms(int id, [FromBody] ExecuteCampaignRequest request,
+            [FromServices] ICampaignRunService runs, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await runs.CountAsync(id, request ?? new ExecuteCampaignRequest(), cancellationToken));
+        }
+
+        /// <summary>What an SMS campaign will send (the message in each language) and anything that stops it. Sends nothing.</summary>
+        [HttpGet("{id:int}/sms-check")]
+        public async Task<IActionResult> CheckSms(int id, [FromServices] ICampaignSmsFileService files, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await files.CheckAsync(id, cancellationToken));
+        }
+
+        /// <summary>Sends the campaign's own SMS, with a working form link, to one number. The number is not saved.</summary>
+        [HttpPost("{id:int}/test-sms")]
+        public async Task<IActionResult> SendTestSms(int id, [FromBody] SendTestSmsRequest request,
+            [FromServices] ICampaignSmsFileService files, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await files.SendTestAsync(id, request.MobileNumber, request.Language, GetUserId(), cancellationToken));
+        }
+
+        /// <summary>
+        /// The operator's answer for a file whose upload had no clear answer, after checking the Tata Tele portal: it was
+        /// sent, or it was not and must be sent again.
+        /// </summary>
+        [HttpPost("{id:int}/runs/{runId:int}/files/{fileId:int}/resolve")]
+        public async Task<IActionResult> ResolveSmsFile(int id, int runId, int fileId, [FromBody] ResolveSmsFileRequest request,
+            [FromServices] ICampaignSmsFileService files, CancellationToken cancellationToken)
+        {
+            return ToActionResult(await files.ResolveAsync(id, runId, fileId, request.WasSent == true, GetUserId(), cancellationToken));
+        }
+
         /// <summary>Generates encoded per-candidate form links without sending anything (for external campaign operators).</summary>
         [HttpPost("{id:int}/generate-links")]
         public async Task<IActionResult> GenerateFormLinks(int id, [FromBody] GenerateFormLinksRequest request, CancellationToken cancellationToken)

@@ -95,9 +95,10 @@ namespace SIDH_Api.Services
         private async Task<(CampaignRecipient? Recipient, string? LinkChannel, bool? LinkIsAgent)> ResolveRecipientCoreAsync(
             string tokenOrEncoded, bool track, CancellationToken cancellationToken)
         {
+            // Without the filter that hides the test SMS's stand-in recipient: its link must open the form too.
             IQueryable<CampaignRecipient> query = track
-                ? _db.CampaignRecipients
-                : _db.CampaignRecipients.AsNoTracking();
+                ? _db.CampaignRecipients.IgnoreQueryFilters()
+                : _db.CampaignRecipients.IgnoreQueryFilters().AsNoTracking();
 
             // A short code (nsdcpmkvy4.in/f/k7m2xq9bh4tw) is only looked up. Phones sometimes change the letter case, so it
             // is read in lower case, as stored. A short code is always the candidate's own link (agents get the encrypted
@@ -309,7 +310,7 @@ namespace SIDH_Api.Services
                     await ResolveRecipientCoreAsync(token, track: false, cancellationToken);
 
                 // The agent's copy is opened on the agent's own computer, which says nothing about the candidate.
-                if (recipient is null || linkIsAgent == true)
+                if (recipient is null || linkIsAgent == true || TestRecipient.Is(recipient.ReferenceId))
                 {
                     return;
                 }
@@ -375,6 +376,12 @@ namespace SIDH_Api.Services
             if (recipient is null)
             {
                 return ServiceResult<string>.Fail("Invalid link.", StatusCodes.Status404NotFound);
+            }
+
+            // The link of a test SMS stands for no candidate, so there is nobody to put on the list.
+            if (TestRecipient.Is(recipient.ReferenceId))
+            {
+                return ServiceResult<string>.Ok("done", "This was a test link, so nothing was recorded.");
             }
 
             ServiceResult<DTOs.Suppressions.SuppressionResponse> added =
@@ -493,6 +500,12 @@ namespace SIDH_Api.Services
                 return ServiceResult<long>.Fail(
                     "Please confirm that you agree to your answers being used for this programme before you submit.",
                     StatusCodes.Status400BadRequest);
+            }
+
+            // The link of a test SMS: the operator is trying the form. Nothing is saved, so it never counts as a response.
+            if (TestRecipient.Is(recipient.ReferenceId))
+            {
+                return ServiceResult<long>.Ok(0, "Thank you. This was a test link, so the answers were not saved.");
             }
 
             var campaignInfo = await _db.Campaigns.AsNoTracking()

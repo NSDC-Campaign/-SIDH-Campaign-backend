@@ -55,5 +55,16 @@ namespace SIDH_Api.DTOs.Campaigns
         public bool CanResume { get; set; }
 
         public bool CanStop { get; set; }
+
+        /// <summary>True when this send goes out as files (Tata Tele bulk SMS).</summary>
+        public bool ByFile { get; set; }
+
+        /// <summary>Files so far, newest last. Refused ones stay listed with the reason.</summary>
+        public List<CampaignSmsFileResponse> Files { get; set; } = new();
+
+        public int FilesSubmitted { get; set; }
+
+        /// <summary>About how many files the whole send needs; a file can also end early at the size limit.</summary>
+        public int FilesExpected { get; set; }
     }
 }

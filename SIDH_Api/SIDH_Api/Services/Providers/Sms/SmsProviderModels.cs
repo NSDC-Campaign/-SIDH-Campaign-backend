@@ -32,6 +32,12 @@ namespace SIDH_Api.Services.Providers.Sms
         /// </summary>
         public IReadOnlyList<string>? TemplateValues { get; init; }
 
+        /// <summary>The template's own text with its {{variables}}, for gateways that take the text and values apart (Tata Tele by file).</summary>
+        public string? TemplateText { get; init; }
+
+        /// <summary>DLT template ID of the language this message is in.</summary>
+        public string? DltTemplateId { get; init; }
+
         /// <summary>Language of the template variant used (for error messages only).</summary>
         public string? Language { get; init; }
     }
@@ -53,6 +59,20 @@ namespace SIDH_Api.Services.Providers.Sms
         /// campaign run stops instead of failing each remaining candidate one by one.
         /// </summary>
         public bool StopSending { get; init; }
+
+        /// <summary>
+        /// True when no clear answer came back, so the message may have been sent. It is not marked as failed: a retry
+        /// could send it twice.
+        /// </summary>
+        public bool MayHaveBeenSent { get; init; }
+
+        public static SmsProviderResult Uncertain(string error) => new()
+        {
+            Success = false,
+            Status = SmsStatus.Pending,
+            ErrorMessage = error,
+            MayHaveBeenSent = true,
+        };
 
         public static SmsProviderResult Accepted(string messageId) => new()
         {

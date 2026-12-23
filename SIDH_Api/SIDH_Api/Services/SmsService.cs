@@ -126,13 +126,13 @@ namespace SIDH_Api.Services
 
             // Dynamic templates: send through the campaign template's own registered
             // MSG91 flow id when it has one (falls back to the provider's global flow).
-            string? providerTemplateId = await ResolveProviderTemplateIdAsync(campaign.SmsTemplateId, cancellationToken);
-
             // Gateways that send templates by name (Tata Tele) need the template name and the values in order.
             ComposedTemplate? composed = await ComposeTemplateAsync(
-                campaign.SmsTemplateId, recipient.CampaignRecipientId, recipient.Token, candidate!, cancellationToken);
+                campaign.CampaignId, campaign.SmsTemplateId, recipient.CampaignRecipientId, recipient.Token, candidate!, cancellationToken);
+            string? providerTemplateId = await ResolveProviderTemplateIdAsync(composed?.TemplateId ?? campaign.SmsTemplateId, cancellationToken);
 
             bool halted = false;
+            bool maySent = false;
             try
             {
                 SmsProviderResult result = await resolved.Provider.SendAsync(
@@ -145,6 +145,8 @@ namespace SIDH_Api.Services
                         TemplateId = providerTemplateId,
                         ProviderTemplateName = composed?.ProviderTemplateName,
                         TemplateValues = composed?.Values,
+                        TemplateText = composed?.Content,
+                        DltTemplateId = composed?.DltTemplateId,
                         Language = composed?.Language,
                     },
                     resolved.Configuration,
@@ -153,8 +155,11 @@ namespace SIDH_Api.Services
                 halted = !result.Success && result.StopSending;
 
                 log.MessageId = result.ProviderMessageId;
-                log.DeliveryStatus = result.Success ? result.Status : SmsStatus.Failed;
-                log.SentDate = result.Success ? DateTime.UtcNow : null;
+                // No clear answer: it may have been sent, so it is not marked failed (a retry could send it twice) and the
+                // person counts as already sent to.
+                maySent = result.MayHaveBeenSent;
+                log.DeliveryStatus = result.Success || maySent ? result.Status : SmsStatus.Failed;
+                log.SentDate = result.Success || maySent ? DateTime.UtcNow : null;
                 log.ErrorMessage = result.Success ? null : result.ErrorMessage;
             }
             catch (Exception ex)
@@ -183,6 +188,7 @@ namespace SIDH_Api.Services
             SmsLogResponse dto = Map(log, campaign.CampaignName);
             return SmsStatus.IsFailed(log.DeliveryStatus)
                 ? ServiceResult<SmsLogResponse>.Ok(dto, "SMS could not be sent and was logged as failed.")
+                : maySent ? ServiceResult<SmsLogResponse>.Ok(dto, log.ErrorMessage ?? "It is not known whether the SMS was sent.")
                 : ServiceResult<SmsLogResponse>.Ok(dto, "SMS submitted successfully.");
         }
 
@@ -190,6 +196,10 @@ namespace SIDH_Api.Services
         public const string NoSelectionMessage =
             "Choose the candidates to send to. To send to the campaign's whole audience, use Send SMS on the campaign page: "
             + "it applies the campaign's target states and languages and sends in the background.";
+
+        /// <summary>Why a send of many one by one is refused when the gateway takes files: each would be its own Tata Tele campaign.</summary>
+        public const string UseCampaignPageMessage =
+            "To send to many candidates, use Send SMS on the campaign page: it puts them in one file for Tata Tele.";
 
         public async Task<ServiceResult<SmsBulkSendResult>> SendBulkAsync(
             SendBulkSmsRequest request, int userId, CancellationToken cancellationToken = default)
@@ -220,6 +230,11 @@ namespace SIDH_Api.Services
             if (request.ReferenceIds is not { Count: > 0 })
             {
                 return ServiceResult<SmsBulkSendResult>.Fail(NoSelectionMessage, StatusCodes.Status400BadRequest);
+            }
+
+            if ((await _providerResolver.ResolveAsync(request.ProviderId, cancellationToken)).Provider is IBulkSmsProvider)
+            {
+                return ServiceResult<SmsBulkSendResult>.Fail(UseCampaignPageMessage, StatusCodes.Status400BadRequest);
             }
 
             List<string> targetRefs = request.ReferenceIds
@@ -464,10 +479,10 @@ namespace SIDH_Api.Services
                 .FirstOrDefaultAsync(cancellationToken);
             ComposedTemplate? composed = string.IsNullOrEmpty(log.Token)
                 ? null
-                : await ComposeTemplateAsync(log.Campaign?.SmsTemplateId, recipientId, log.Token, candidate!, cancellationToken);
+                : await ComposeTemplateAsync(log.CampaignId, log.Campaign?.SmsTemplateId, recipientId, log.Token, candidate!, cancellationToken);
 
             ResolvedSmsProvider resolved = await _providerResolver.ResolveAsync(cancellationToken: cancellationToken);
-            string? providerTemplateId = await ResolveProviderTemplateIdAsync(log.Campaign?.SmsTemplateId, cancellationToken);
+            string? providerTemplateId = await ResolveProviderTemplateIdAsync(composed?.TemplateId ?? log.Campaign?.SmsTemplateId, cancellationToken);
 
             try
             {
@@ -482,14 +497,16 @@ namespace SIDH_Api.Services
                         TemplateId = providerTemplateId,
                         ProviderTemplateName = composed?.ProviderTemplateName,
                         TemplateValues = composed?.Values,
+                        TemplateText = composed?.Content,
+                        DltTemplateId = composed?.DltTemplateId,
                         Language = composed?.Language,
                     },
                     resolved.Configuration,
                     cancellationToken);
 
                 log.MessageId = result.ProviderMessageId ?? log.MessageId;
-                log.DeliveryStatus = result.Success ? result.Status : SmsStatus.Failed;
-                log.SentDate = result.Success ? DateTime.UtcNow : log.SentDate;
+                log.DeliveryStatus = result.Success || result.MayHaveBeenSent ? result.Status : SmsStatus.Failed;
+                log.SentDate = result.Success || result.MayHaveBeenSent ? DateTime.UtcNow : log.SentDate;
                 log.DeliveredDate = null;
                 log.ErrorMessage = result.Success ? null : result.ErrorMessage;
             }
@@ -507,7 +524,9 @@ namespace SIDH_Api.Services
             await _db.SaveChangesAsync(cancellationToken);
             await _audit.LogAsync(userId, "RetrySms", nameof(Smslog), smsLogId.ToString(), cancellationToken);
 
-            return ServiceResult<SmsLogResponse>.Ok(Map(log, log.Campaign?.CampaignName), "SMS retry submitted.");
+            return ServiceResult<SmsLogResponse>.Ok(Map(log, log.Campaign?.CampaignName),
+                SmsStatus.IsFailed(log.DeliveryStatus) ? $"The SMS could not be sent. {log.ErrorMessage}"
+                : log.ErrorMessage ?? "SMS retry submitted.");
         }
 
         public async Task<ServiceResult<SmsDeliveryReportResponse>> GetDeliveryReportAsync(
@@ -652,7 +671,9 @@ namespace SIDH_Api.Services
         }
 
         /// <summary>One SMS composed from a campaign template for one candidate.</summary>
-        private sealed record ComposedTemplate(string Language, string Text, string? ProviderTemplateName, IReadOnlyList<string> Values);
+        private sealed record ComposedTemplate(
+            string Language, string Text, string? ProviderTemplateName, IReadOnlyList<string> Values, string Content, string? DltTemplateId,
+            int TemplateId);
 
         /// <summary>
         /// Composes the SMS from the campaign's template in the recipient's language (English when that language has no
@@ -662,15 +683,19 @@ namespace SIDH_Api.Services
         /// A bulk send saves the language on the recipient before it gets here. A recipient with none saved yet (a single
         /// SMS sent from the screen) gets the same rule as a bulk send: preferred language, else their state's, else
         /// English. The language actually used is then saved, so the candidate's form opens in it too.
+        ///
+        /// A campaign with a template per language sends one of those (see SmsLanguage), with no fallback to English.
         /// </summary>
         private async Task<ComposedTemplate?> ComposeTemplateAsync(
-            int? smsTemplateId, long? campaignRecipientId, string token, SidhCandidate candidate, CancellationToken cancellationToken)
+            int campaignId, int? smsTemplateId, long? campaignRecipientId, string token, SidhCandidate candidate, CancellationToken cancellationToken)
         {
             if (smsTemplateId is not int templateId)
             {
                 return null;
             }
 
+            List<CampaignSmsText> chosen = await CampaignSmsText.LoadAsync(_db, campaignId, cancellationToken);
+            bool ownTemplates = chosen.Count > 0;
             string? language = campaignRecipientId is long id
                 ? await _db.CampaignRecipients.AsNoTracking()
                     .Where(r => r.CampaignRecipientId == id)
@@ -678,7 +703,15 @@ namespace SIDH_Api.Services
                     .FirstOrDefaultAsync(cancellationToken)
                 : null;
             bool saveLanguage = false;
-            if (string.IsNullOrWhiteSpace(language))
+            if (ownTemplates && !chosen.Any(c => string.Equals(c.Language, language?.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                language = SmsLanguage.For(candidate, chosen.Select(c => c.Language).ToList(), await _states.GetStateLanguageMapAsync(cancellationToken));
+                if (language is null)
+                {
+                    return null;
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(language))
             {
                 IReadOnlyDictionary<string, string?> stateLanguages = await _states.GetStateLanguageMapAsync(cancellationToken);
                 language = CandidateLanguage.Resolve(candidate, stateLanguages);
@@ -687,18 +720,24 @@ namespace SIDH_Api.Services
 
             language = language.Trim();
 
-            List<SmsTemplateLanguage> variants = await _db.SmsTemplateLanguages.AsNoTracking()
+            List<SmsTemplateLanguage> variants = ownTemplates ? chosen.Select(c => c.Text).OfType<SmsTemplateLanguage>().ToList() : await _db.SmsTemplateLanguages.AsNoTracking()
                 .Where(l => l.TemplateId == templateId && l.IsActive)
                 .ToListAsync(cancellationToken);
             SmsTemplateLanguage? variant =
                 variants.FirstOrDefault(v => string.Equals(v.Language, language, StringComparison.OrdinalIgnoreCase))
-                ?? variants.FirstOrDefault(v => string.Equals(v.Language, "en", StringComparison.OrdinalIgnoreCase));
+                ?? (ownTemplates ? null : variants.FirstOrDefault(v => string.Equals(v.Language, "en", StringComparison.OrdinalIgnoreCase)));
             if (variant is null)
             {
                 return null;
             }
 
-            if (saveLanguage)
+            if (ownTemplates && campaignRecipientId is not null)
+            {
+                await _db.CampaignRecipients
+                    .Where(r => r.CampaignRecipientId == campaignRecipientId && (r.Language == null || r.Language != variant.Language))
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Language, variant.Language), cancellationToken);
+            }
+            else if (saveLanguage)
             {
                 // Only while still unset, so a language a bulk send saved meanwhile is never overwritten.
                 await _db.CampaignRecipients
@@ -712,7 +751,8 @@ namespace SIDH_Api.Services
                 .ToList();
 
             return new ComposedTemplate(
-                variant.Language, _renderer.Render(variant.TemplateContent, values), variant.ProviderTemplateName, ordered);
+                variant.Language, _renderer.Render(variant.TemplateContent, values), variant.ProviderTemplateName, ordered,
+                variant.TemplateContent, variant.DltTemplateId, variant.TemplateId);
         }
 
         private static IQueryable<Smslog> ApplySort(IQueryable<Smslog> query, SmsLogQueryParameters p)

@@ -69,6 +69,8 @@ public partial class SidhContext : DbContext
 
     public virtual DbSet<CampaignRun> CampaignRuns { get; set; }
 
+    public virtual DbSet<CampaignSmsFile> CampaignSmsFiles { get; set; }
+
     public virtual DbSet<CampaignSkip> CampaignSkips { get; set; }
 
     public virtual DbSet<SmsTemplateMaster> SmsTemplateMasters { get; set; }
@@ -78,6 +80,8 @@ public partial class SidhContext : DbContext
     public virtual DbSet<CampaignState> CampaignStates { get; set; }
 
     public virtual DbSet<CampaignLanguage> CampaignLanguages { get; set; }
+
+    public virtual DbSet<CampaignSmsTemplate> CampaignSmsTemplates { get; set; }
 
     public virtual DbSet<Permission> Permissions { get; set; }
 
@@ -295,6 +299,25 @@ public partial class SidhContext : DbContext
                 .HasConstraintName("FK_CampaignRuns_Campaign");
         });
 
+        // Scripts/2026-12-23_BulkSmsFiles.sql.
+        modelBuilder.Entity<CampaignSmsFile>(entity =>
+        {
+            entity.HasKey(e => e.CampaignSmsFileId);
+            entity.ToTable("CampaignSmsFiles");
+            entity.Property(e => e.Status).HasMaxLength(20);
+            entity.Property(e => e.Language).HasMaxLength(10);
+            entity.Property(e => e.DltTemplateId).HasMaxLength(100);
+            entity.Property(e => e.ProviderCampaignId).HasMaxLength(100);
+            entity.Property(e => e.ErrorMessage).HasMaxLength(1000);
+            entity.Property(e => e.CreatedDate).HasDefaultValueSql("(sysutcdatetime())");
+            entity.HasIndex(e => new { e.CampaignRunId, e.FileNumber }, "UX_CampaignSmsFiles_Run_Number").IsUnique();
+
+            entity.HasOne(d => d.CampaignRun).WithMany()
+                .HasForeignKey(d => d.CampaignRunId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_CampaignSmsFiles_Run");
+        });
+
         // Scripts/2026-12-16_CampaignSkips.sql.
         modelBuilder.Entity<CampaignSkip>(entity =>
         {
@@ -412,6 +435,7 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.Language).HasMaxLength(20);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
             entity.Property(e => e.ProviderTemplateName).HasMaxLength(100);
+            entity.Property(e => e.DltTemplateId).HasMaxLength(100);
             entity.HasIndex(e => new { e.TemplateId, e.Language }, "IX_SMSTemplateLanguage_Template_Language");
 
             entity.HasOne(d => d.Template).WithMany(p => p.SmsTemplateLanguages)
@@ -448,9 +472,30 @@ public partial class SidhContext : DbContext
                 .HasConstraintName("FK_CampaignLanguages_Campaigns");
         });
 
+        modelBuilder.Entity<CampaignSmsTemplate>(entity =>
+        {
+            entity.HasKey(e => new { e.CampaignId, e.Language });
+            entity.ToTable("CampaignSmsTemplates");
+            entity.Property(e => e.Language).HasMaxLength(10);
+
+            entity.HasOne(d => d.Campaign).WithMany(p => p.CampaignSmsTemplates)
+                .HasForeignKey(d => d.CampaignId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_CampaignSmsTemplates_Campaigns");
+
+            entity.HasOne(d => d.Template).WithMany()
+                .HasForeignKey(d => d.TemplateId)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_CampaignSmsTemplates_Template");
+        });
+
         modelBuilder.Entity<CampaignRecipient>(entity =>
         {
             entity.HasKey(e => e.CampaignRecipientId).HasName("PK__Campaign__74A913BB2B8FA31F");
+
+            // The stand-ins behind a campaign's test SMS are not candidates: they are left out everywhere, except where their
+            // own link is opened (FormService) and where they are made (CampaignSmsFileService).
+            entity.HasQueryFilter(e => !e.ReferenceId.StartsWith(SIDH_Api.Helpers.TestRecipient.Prefix));
 
             entity.Property(e => e.DeliveryStatus).HasMaxLength(30);
             entity.Property(e => e.ReferenceId).HasMaxLength(100);

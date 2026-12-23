@@ -57,5 +57,13 @@ namespace SIDH_Api.DTOs.SmsTemplates
         /// </summary>
         [StringLength(100)]
         public string? ProviderTemplateName { get; set; }
+
+        /// <summary>
+        /// DLT template ID of this language (digits). Left out keeps the stored ID; an empty value clears it. An SMS
+        /// campaign can be sent only in a language that has one.
+        /// </summary>
+        [StringLength(100)]
+        [RegularExpression(@"^\s*\d*\s*$", ErrorMessage = "The DLT template ID has digits only.")]
+        public string? DltTemplateId { get; set; }
     }
 }
