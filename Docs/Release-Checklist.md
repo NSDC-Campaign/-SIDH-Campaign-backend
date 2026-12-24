@@ -83,6 +83,8 @@ Do not set Meta, Twilio or MSG91 values: they are not in use. Do not set `Securi
 > analytics service, a new Azure region), do not publish until the Client's written approval and the entry in
 > `Docs/Compliance/SIDH-PRIV-07` exist. Approval reference: ____________
 
+> **Consent is switched off for now (24 Dec 2026).** The form does not show the agreement box, the privacy notice link or "Do not contact me again" (`SHOW_PRIVACY_LINES` in the web application's `form-render-page.ts`). **Keep `Consent__Enforce` false or unset while they are off**, otherwise every submission is refused.
+>
 > **Consent order.** `Consent__Enforce` ships OFF. Turn it on only after the web application that shows the agreement box is live; otherwise the old page, which cannot send the agreement, would have every submission refused. Order: database script, API, web application, then the setting. To undo, delete the setting.
 
 > **Lawful basis.** After deploying, every existing campaign shows "Basis not stated" and keeps working. Once the Client has confirmed the basis for each (Edit campaign), set `Campaigns__RequireLawfulBasis=true` so that a campaign with no stated basis cannot be run, pushed or have links made. To undo, delete the setting.
@@ -127,7 +129,7 @@ Secrets runbook, section 7: download what you want to keep, delete the originals
 ### 8. Check it
 
 - Sign in; an admin with MFA still gets the code prompt.
-- Open a campaign and a form link; both work. At the foot of the form there is a "Do not contact me again" link (it asks once before it does anything).
+- Open a campaign and a form link; both work. The agreement box, the privacy notice link and the "Do not contact me again" link are switched off for now (see "Consent order" above), so the form shows none of them.
 - Open **Do not contact** in the menu: the page loads and is empty (or shows entries). Do not test the opt-out on a real candidate's link.
 - Open **Contact history** in the menu, enter a reference ID of someone who was contacted: counts appear per SMS, WhatsApp and calls, with the campaigns and the newest contacts. Look-ups appear in the audit trail as `ViewContactHistory`.
 - A password-reset e-mail arrives.
