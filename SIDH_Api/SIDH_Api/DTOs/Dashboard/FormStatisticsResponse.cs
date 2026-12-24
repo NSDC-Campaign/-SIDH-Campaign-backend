@@ -4,8 +4,6 @@ namespace SIDH_Api.DTOs.Dashboard
     {
         public int TotalForms { get; set; }
 
-        public int TotalFields { get; set; }
-
         /// <summary>Distinct submissions (a recipient's set of answers for a campaign).</summary>
         public long TotalResponses { get; set; }
 

@@ -21,6 +21,4 @@ public partial class Form
     public DateTime CreatedDate { get; set; }
 
     public int? CreatedBy { get; set; }
-
-    public virtual ICollection<FormField> FormFields { get; set; } = new List<FormField>();
 }

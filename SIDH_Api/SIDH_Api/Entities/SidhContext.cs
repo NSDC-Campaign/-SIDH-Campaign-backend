@@ -43,8 +43,6 @@ public partial class SidhContext : DbContext
 
     public virtual DbSet<Form> Forms { get; set; }
 
-    public virtual DbSet<FormField> FormFields { get; set; }
-
     public virtual DbSet<FormResponse> FormResponses { get; set; }
 
     public virtual DbSet<FormOpen> FormOpens { get; set; }
@@ -545,19 +543,6 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.HtmlFile).HasMaxLength(260);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(sysutcdatetime())");
-        });
-
-        modelBuilder.Entity<FormField>(entity =>
-        {
-            entity.HasKey(e => e.FieldId).HasName("PK__FormFiel__C8B6FF074FA42BE4");
-
-            entity.Property(e => e.FieldName).HasMaxLength(100);
-            entity.Property(e => e.FieldType).HasMaxLength(50);
-
-            entity.HasOne(d => d.Form).WithMany(p => p.FormFields)
-                .HasForeignKey(d => d.FormId)
-                .OnDelete(DeleteBehavior.ClientSetNull)
-                .HasConstraintName("FK__FormField__FormI__4316F928");
         });
 
         modelBuilder.Entity<FormResponse>(entity =>

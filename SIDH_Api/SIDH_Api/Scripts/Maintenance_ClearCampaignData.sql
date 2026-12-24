@@ -27,7 +27,7 @@
     ------------------------------------------------------------------
     WHAT IT DELETES                     WHAT IT KEEPS
 
-      Campaigns, CampaignStates           Forms + FormFields (your uploaded forms)
+      Campaigns, CampaignStates           Forms (your uploaded forms)
       CampaignRecipients                  SMSTemplateMaster + languages
       FormResponses + details             Users, Roles, Permissions
         + ResponseCorrections             States, Languages

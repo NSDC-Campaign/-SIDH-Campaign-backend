@@ -107,6 +107,15 @@ Scripts/2026-10-16_MinimiseStoredIpAddresses.sql
 
 Brings old form submissions in line with the new rule: only the network of each address is kept. Safe to repeat.
 
+**Unused table (also only after the deploy):**
+
+```
+Scripts/2026-12-24_DropFormFields.sql
+```
+
+Removes `dbo.FormFields`, which nothing uses any more. It stops without changing anything if the table holds rows. Do not run it
+before the deploy: the older API counts its rows for the dashboard. Safe to repeat.
+
 ### 6. Encrypt the provider credentials already in the database
 
 Set the App Service setting `Providers__EncryptExistingOnStartup` = `true`, restart the app, and look for this

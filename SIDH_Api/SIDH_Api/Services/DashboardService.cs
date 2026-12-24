@@ -241,7 +241,6 @@ namespace SIDH_Api.Services
         public async Task<ServiceResult<FormStatisticsResponse>> GetFormStatisticsAsync()
         {
             int totalForms = await _db.Forms.CountAsync();
-            int totalFields = await _db.FormFields.CountAsync();
             // Header = one submission; detail = one field value.
             long fieldEntries = await _db.FormResponseDetails.LongCountAsync();
             long distinctSubmissions = await DistinctFormSubmissionsAsync();
@@ -266,7 +265,6 @@ namespace SIDH_Api.Services
             var response = new FormStatisticsResponse
             {
                 TotalForms = totalForms,
-                TotalFields = totalFields,
                 TotalResponses = distinctSubmissions,
                 TotalFieldEntries = fieldEntries,
                 SubmissionRate = Percent(submittedRecipients, totalRecipients),
