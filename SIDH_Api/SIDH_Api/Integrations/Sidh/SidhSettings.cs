@@ -6,26 +6,34 @@ namespace SIDH_Api.Integrations.Sidh
     /// </summary>
     public class SidhSettings
     {
-        /// <summary>The value of <see cref="Source"/> that reads candidates from dbo.CandidateImport.</summary>
-        public const string DatabaseSource = "Database";
+        /// <summary>The value of <see cref="Source"/> that reads candidates from the SIDH REST API (the mock, today).</summary>
+        public const string ApiSource = "Api";
 
         /// <summary>The value of <see cref="Source"/> that reads candidates from dbo.NsdcCandidates (the NSDC API sync).</summary>
         public const string NsdcSource = "Nsdc";
 
         /// <summary>
-        /// Where candidates come from: "Api" (default) reads the SIDH REST API at BaseUrl; "Database" reads
-        /// dbo.CandidateImport, a client file loaded into the database (Scripts/2026-12-08_CandidateImport.sql);
-        /// "Nsdc" reads dbo.NsdcCandidates, filled from the NSDC API by the quarterly sync (Scripts/2026-12-11_NsdcCandidates.sql).
+        /// Where candidates come from: "Api" (default) reads the SIDH REST API at BaseUrl;
+        /// "Nsdc" reads dbo.NsdcCandidates, filled from the NSDC API by the sync (Scripts/2026-12-11_NsdcCandidates.sql).
+        /// Any other value stops the start-up (see <see cref="SourceProblem"/>).
         /// </summary>
-        public string Source { get; set; } = "Api";
+        public string Source { get; set; } = ApiSource;
 
-        /// <summary>True when <see cref="Source"/> is "Database" (any case).</summary>
-        public bool UsesDatabase => string.Equals(Source?.Trim(), DatabaseSource, StringComparison.OrdinalIgnoreCase);
+        /// <summary>
+        /// Why <see cref="Source"/> cannot be used, or null when it can. Checked at start-up: an unknown value (a typing
+        /// mistake, or "Database", the client's Excel file, removed in Dec 2026) would otherwise read the API at BaseUrl,
+        /// which is the mock list, and campaigns would quietly run on the wrong candidates.
+        /// </summary>
+        public string? SourceProblem =>
+            string.IsNullOrWhiteSpace(Source) || UsesNsdc || string.Equals(Source.Trim(), ApiSource, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : $"Sidh:Source is \"{Source.Trim()}\", which is not a candidate source. Set the App Service setting Sidh__Source to "
+                  + "Nsdc (the candidates synced from NSDC) or Api, and restart.";
 
         /// <summary>True when <see cref="Source"/> is "Nsdc" (any case).</summary>
         public bool UsesNsdc => string.Equals(Source?.Trim(), NsdcSource, StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>Base URL of the SIDH REST API. When empty (and Source is not "Database"), the dev stub service is used.</summary>
+        /// <summary>Base URL of the SIDH REST API. When empty (and Source is not "Nsdc"), the dev stub service is used.</summary>
         public string? BaseUrl { get; set; }
 
         /// <summary>

@@ -3,8 +3,8 @@
     ------------------------------------------------------------------
     Campaigns can target languages as well as states.
 
-      1. dbo.CandidateImport gets a preferred_language column, for the "Preferred Language" column of the client's
-         Excel file. A candidate's language is their preferred language, else their state's language (see
+      1. dbo.CandidateImport, where it still exists (2026-12-24_DropUnusedTables.sql removes it), gets a
+         preferred_language column, for the "Preferred Language" column of the client's Excel file. A candidate's language is their preferred language, else their state's language (see
          2026-12-09_StateLanguages.sql), else English.
       2. A new table dbo.CampaignLanguages holds each campaign's target languages, like dbo.CampaignStates holds
          its target states. No languages on a campaign = any language.

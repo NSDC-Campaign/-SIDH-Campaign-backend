@@ -39,8 +39,6 @@ public partial class SidhContext : DbContext
 
     public virtual DbSet<CommunicationProvider> CommunicationProviders { get; set; }
 
-    public virtual DbSet<DashboardWidget> DashboardWidgets { get; set; }
-
     public virtual DbSet<Form> Forms { get; set; }
 
     public virtual DbSet<FormResponse> FormResponses { get; set; }
@@ -56,8 +54,6 @@ public partial class SidhContext : DbContext
     public virtual DbSet<DialerUpload> DialerUploads { get; set; }
 
     public virtual DbSet<State> States { get; set; }
-
-    public virtual DbSet<CandidateImport> CandidateImports { get; set; }
 
     public virtual DbSet<NsdcCandidate> NsdcCandidates { get; set; }
 
@@ -329,37 +325,6 @@ public partial class SidhContext : DbContext
             entity.HasIndex(e => new { e.CampaignId, e.Reason }, "IX_CampaignSkips_Campaign_Reason");
         });
 
-        modelBuilder.Entity<CandidateImport>(entity =>
-        {
-            entity.HasKey(e => e.Id);
-            entity.ToTable("CandidateImport");
-            entity.Property(e => e.SchemeName).HasColumnName("scheme_name");
-            entity.Property(e => e.SubSchemeName).HasColumnName("sub_scheme_name");
-            entity.Property(e => e.TrainingType).HasColumnName("training_type");
-            entity.Property(e => e.TcId).HasColumnName("tc_id");
-            entity.Property(e => e.TpId).HasColumnName("tp_id");
-            entity.Property(e => e.TpName).HasColumnName("tp_name");
-            entity.Property(e => e.TcName).HasColumnName("tc_name");
-            entity.Property(e => e.TcState).HasColumnName("tc_state");
-            entity.Property(e => e.TcDistrict).HasColumnName("tc_district");
-            entity.Property(e => e.TcCDate).HasColumnName("tc_c_date");
-            entity.Property(e => e.QpCode).HasColumnName("qp_code");
-            entity.Property(e => e.SectorName).HasColumnName("sector_name");
-            entity.Property(e => e.JobRole).HasColumnName("job_role");
-            entity.Property(e => e.BatchId).HasColumnName("batch_id");
-            entity.Property(e => e.TrackBatch).HasColumnName("track_batch");
-            entity.Property(e => e.BatchStartDate).HasColumnName("batch_start_date");
-            entity.Property(e => e.BatchEndDate).HasColumnName("batch_end_date");
-            entity.Property(e => e.FirstCertifiedDate).HasColumnName("first_certified_date");
-            entity.Property(e => e.CandidateId).HasColumnName("candidate_id");
-            entity.Property(e => e.CandidateName).HasColumnName("candidate_name");
-            entity.Property(e => e.CandidateState).HasColumnName("candidate_state");
-            entity.Property(e => e.Gender).HasColumnName("gender");
-            entity.Property(e => e.Phone).HasColumnName("phone");
-            entity.Property(e => e.PreferredLanguage).HasColumnName("preferred_language");
-            entity.Property(e => e.ImportedAt).HasDefaultValueSql("(sysutcdatetime())");
-        });
-
         modelBuilder.Entity<NsdcCandidate>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -523,14 +488,6 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.IsActive).HasDefaultValue(true);
             entity.Property(e => e.ProviderName).HasMaxLength(100);
             entity.Property(e => e.ProviderType).HasMaxLength(30);
-        });
-
-        modelBuilder.Entity<DashboardWidget>(entity =>
-        {
-            entity.HasKey(e => e.WidgetId).HasName("PK__Dashboar__ADFD30126B200799");
-
-            entity.Property(e => e.IsActive).HasDefaultValue(true);
-            entity.Property(e => e.WidgetName).HasMaxLength(100);
         });
 
         modelBuilder.Entity<Form>(entity =>

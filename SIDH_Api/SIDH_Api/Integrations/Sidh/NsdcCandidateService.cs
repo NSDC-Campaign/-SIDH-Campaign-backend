@@ -63,7 +63,7 @@ namespace SIDH_Api.Integrations.Sidh
         public NsdcCandidateCollector(
             IReadOnlyDictionary<string, int> stateIdByName, Func<string?, string?> reveal, bool includeMissing, NsdcCandidateStats stats)
         {
-            _states = CandidateImportMapper.StateIndex(stateIdByName);
+            _states = CandidateValues.StateIndex(stateIdByName);
             _reveal = reveal;
             _includeMissing = includeMissing;
             _stats = stats;
@@ -78,7 +78,7 @@ namespace SIDH_Api.Integrations.Sidh
                 return;
             }
 
-            DateOnly? certified = CandidateImportMapper.Date(row.FirstCertifiedDate);
+            DateOnly? certified = CandidateValues.Date(row.FirstCertifiedDate);
             if (_index.TryGetValue(row.CandidateId, out int at))
             {
                 _stats.OtherBatches++;
@@ -154,15 +154,15 @@ namespace SIDH_Api.Integrations.Sidh
             string? name = _reveal(row.NameEncrypted);
             string? rawPhone = _reveal(row.PhoneEncrypted);
             bool unreadable = (row.NameEncrypted is not null && name is null) || (row.PhoneEncrypted is not null && rawPhone is null);
-            string? phone = CandidateImportMapper.Phone(rawPhone);
+            string? phone = CandidateValues.Phone(rawPhone);
 
-            string? rawState = CandidateImportMapper.Clean(row.CanState) ?? CandidateImportMapper.Clean(row.TcState);
+            string? rawState = CandidateValues.Clean(row.CanState) ?? CandidateValues.Clean(row.TcState);
             string? stateName = Shared(rawState);
             int? stateId = null;
             string? unmatched = null;
             if (rawState is not null)
             {
-                if (CandidateImportMapper.MatchState(_states, rawState) is (string Name, int Id) match)
+                if (CandidateValues.MatchState(_states, rawState) is (string Name, int Id) match)
                 {
                     stateName = match.Name;
                     stateId = match.Id;
@@ -178,7 +178,7 @@ namespace SIDH_Api.Integrations.Sidh
                 Candidate = new SidhCandidate
                 {
                     ReferenceId = row.CandidateId,
-                    FullName = CandidateImportMapper.Clean(name),
+                    FullName = CandidateValues.Clean(name),
                     MobileNumber = phone,
                     Gender = Shared(row.Gender),
                     State = stateName,

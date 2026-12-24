@@ -32,7 +32,7 @@ namespace SIDH_Api.Integrations.Sidh
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             if (!_settings.BackgroundRefresh || _settings.CacheSeconds <= 0
-                || (!_settings.UsesDatabase && !_settings.UsesNsdc && string.IsNullOrWhiteSpace(_settings.BaseUrl)))
+                || (!_settings.UsesNsdc && string.IsNullOrWhiteSpace(_settings.BaseUrl)))
             {
                 return;
             }

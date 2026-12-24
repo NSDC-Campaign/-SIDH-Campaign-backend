@@ -882,14 +882,14 @@ namespace SIDH_Api.Services
                     int repeats = 0;
                     foreach (NsdcRecord record in result.Records)
                     {
-                        string? candidateId = Cut(CandidateImportMapper.Clean(record.CandidateId), 100);
+                        string? candidateId = Cut(CandidateValues.Clean(record.CandidateId), 100);
                         if (candidateId is null)
                         {
                             skipped++;
                             continue;
                         }
 
-                        string batchId = Cut(CandidateImportMapper.Clean(record.BatchId), 100) ?? "";
+                        string batchId = Cut(CandidateValues.Clean(record.BatchId), 100) ?? "";
                         if (!batch.TryAdd(Key(candidateId, batchId), Build(record, part.Scheme, candidateId, batchId)))
                         {
                             repeats++;
@@ -1224,27 +1224,27 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
             Scheme = scheme,
             CandidateId = candidateId,
             BatchId = batchId,
-            SchemeName = Cut(CandidateImportMapper.Clean(r.SchemeName), 400),
-            SubSchemeName = Cut(CandidateImportMapper.Clean(r.SubSchemeName), 400),
-            TrainingType = Cut(CandidateImportMapper.Clean(r.TrainingType), 400),
-            TcId = Cut(CandidateImportMapper.Clean(r.TcId), 400),
-            TcName = Cut(CandidateImportMapper.Clean(r.TcName), 400),
-            TpId = Cut(CandidateImportMapper.Clean(r.TpId), 400),
-            TpName = Cut(CandidateImportMapper.Clean(r.TpName), 400),
-            TcState = Cut(CandidateImportMapper.Clean(r.TcState), 400),
-            TcDistrict = Cut(CandidateImportMapper.Clean(r.TcDistrict), 400),
-            QpCode = Cut(CandidateImportMapper.Clean(r.QpCode), 400),
-            SectorName = Cut(CandidateImportMapper.Clean(r.SectorName), 400),
-            JobRole = Cut(CandidateImportMapper.Clean(r.JobRole), 400),
-            TrackBatch = Cut(CandidateImportMapper.Clean(r.TrackBatch), 400),
-            BatchStartDate = Cut(CandidateImportMapper.Clean(r.BatchStartDate), 50),
-            BatchEndDate = Cut(CandidateImportMapper.Clean(r.BatchEndDate), 50),
-            FirstCertifiedDate = Cut(CandidateImportMapper.Clean(r.FirstCertifiedDate), 50),
-            CanState = Cut(CandidateImportMapper.Clean(r.CanState), 400),
-            CanStateId = Cut(CandidateImportMapper.Clean(r.CanStateId), 50),
-            Gender = Cut(CandidateImportMapper.Clean(r.Gender), 50),
-            NameEncrypted = _protector.Protect(CandidateImportMapper.Clean(r.CandidateName)),
-            PhoneEncrypted = _protector.Protect(CandidateImportMapper.Clean(r.Phone)),
+            SchemeName = Cut(CandidateValues.Clean(r.SchemeName), 400),
+            SubSchemeName = Cut(CandidateValues.Clean(r.SubSchemeName), 400),
+            TrainingType = Cut(CandidateValues.Clean(r.TrainingType), 400),
+            TcId = Cut(CandidateValues.Clean(r.TcId), 400),
+            TcName = Cut(CandidateValues.Clean(r.TcName), 400),
+            TpId = Cut(CandidateValues.Clean(r.TpId), 400),
+            TpName = Cut(CandidateValues.Clean(r.TpName), 400),
+            TcState = Cut(CandidateValues.Clean(r.TcState), 400),
+            TcDistrict = Cut(CandidateValues.Clean(r.TcDistrict), 400),
+            QpCode = Cut(CandidateValues.Clean(r.QpCode), 400),
+            SectorName = Cut(CandidateValues.Clean(r.SectorName), 400),
+            JobRole = Cut(CandidateValues.Clean(r.JobRole), 400),
+            TrackBatch = Cut(CandidateValues.Clean(r.TrackBatch), 400),
+            BatchStartDate = Cut(CandidateValues.Clean(r.BatchStartDate), 50),
+            BatchEndDate = Cut(CandidateValues.Clean(r.BatchEndDate), 50),
+            FirstCertifiedDate = Cut(CandidateValues.Clean(r.FirstCertifiedDate), 50),
+            CanState = Cut(CandidateValues.Clean(r.CanState), 400),
+            CanStateId = Cut(CandidateValues.Clean(r.CanStateId), 50),
+            Gender = Cut(CandidateValues.Clean(r.Gender), 50),
+            NameEncrypted = _protector.Protect(CandidateValues.Clean(r.CandidateName)),
+            PhoneEncrypted = _protector.Protect(CandidateValues.Clean(r.Phone)),
             Fingerprint = _protector.Fingerprint(Values(r)),
         };
 
@@ -1254,7 +1254,7 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
             r.SchemeName, r.SubSchemeName, r.TrainingType, r.TcId, r.TcName, r.TpId, r.TpName, r.TcState, r.TcDistrict,
             r.QpCode, r.SectorName, r.JobRole, r.BatchId, r.TrackBatch, r.BatchStartDate, r.BatchEndDate,
             r.FirstCertifiedDate, r.CandidateId, r.CandidateName, r.CanState, r.CanStateId, r.Gender, r.Phone,
-        }.Select(CandidateImportMapper.Clean);
+        }.Select(CandidateValues.Clean);
 
         private static string Key(string candidateId, string batchId) => candidateId + "\u001F" + batchId;
 

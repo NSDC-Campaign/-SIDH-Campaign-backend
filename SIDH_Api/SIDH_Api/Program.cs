@@ -89,22 +89,20 @@ builder.Services.Configure<FormStorageSettings>(builder.Configuration.GetSection
 // SIDH candidate directory: read candidates from the external SIDH REST API. The
 // base URL + endpoint come from configuration, so the mock can be swapped for the
 // real API by changing only appsettings. With no BaseUrl configured, a dev stub is
-// used. Sidh__Source=Database reads a client file loaded into dbo.CandidateImport instead.
+// used. Sidh__Source=Nsdc reads the candidates synced from NSDC instead; any other value stops the start-up.
 builder.Services.Configure<SidhSettings>(builder.Configuration.GetSection("Sidh"));
 var sidhSettings = builder.Configuration.GetSection("Sidh").Get<SidhSettings>();
+if (sidhSettings?.SourceProblem is string sourceProblem)
+{
+    throw new InvalidOperationException(sourceProblem);
+}
+
 if (sidhSettings is { UsesNsdc: true })
 {
     // Sidh__Source=Nsdc: candidates from dbo.NsdcCandidates, filled by the quarterly NSDC sync (below). The list is held
     // in memory (NsdcCandidateStore) and read again only after a sync has finished.
     builder.Services.AddSingleton<NsdcCandidateStore>();
     builder.Services.AddScoped<ISidhCandidateService, NsdcCandidateService>();
-    builder.Services.AddHostedService<SidhCandidateRefresher>();
-}
-else if (sidhSettings is { UsesDatabase: true })
-{
-    // Sidh__Source=Database: candidates from dbo.CandidateImport, a client file loaded into the database, until the
-    // SIDH API is ready. The refresher keeps the held copy warm the same way.
-    builder.Services.AddScoped<ISidhCandidateService, DatabaseCandidateService>();
     builder.Services.AddHostedService<SidhCandidateRefresher>();
 }
 else if (sidhSettings is null || string.IsNullOrWhiteSpace(sidhSettings.BaseUrl))

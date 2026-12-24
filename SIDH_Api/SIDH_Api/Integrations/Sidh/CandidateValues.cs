@@ -1,35 +1,15 @@
 using System.Globalization;
 using System.Text;
-using SIDH_Api.Entities;
-using SIDH_Api.Helpers;
 
 namespace SIDH_Api.Integrations.Sidh
 {
-    /// <summary>What one read of the imported candidates kept and skipped. Counts only: no names or numbers.</summary>
-    public sealed class CandidateImportStats
-    {
-        public int Rows { get; set; }
-        public int Kept { get; set; }
-        public int NoCandidateId { get; set; }
-        public int Duplicates { get; set; }
-        public int BadPhone { get; set; }
-        public int BadDate { get; set; }
-
-        /// <summary>Language values (not personal data) that match no known language, with how many candidates carry each.</summary>
-        public Dictionary<string, int> UnknownLanguages { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-        /// <summary>State names (not personal data) that match no active state, with how many candidates carry each.</summary>
-        public Dictionary<string, int> UnmatchedStates { get; } = new(StringComparer.OrdinalIgnoreCase);
-    }
-
     /// <summary>
-    /// Turns rows loaded from a client file into candidates, cleaning what spreadsheets get wrong: phone numbers with
-    /// +91, a leading 0, spaces or Excel's 9.87E+09 form; dates as Excel day numbers or day-first Indian dates; state
-    /// names in another case or with "&amp;" for "and". A row without a candidate_id is skipped; a candidate_id loaded
-    /// more than once keeps the row loaded last; a phone that is not a valid Indian mobile number is left empty, so the
-    /// candidate is never sent to (the senders skip a candidate with no number).
+    /// Cleans the values of candidate records: phone numbers with +91, a leading 0, spaces or Excel's 9.87E+09 form;
+    /// dates as Excel day numbers or day-first Indian dates; state names in another case or with "&amp;" for "and". A
+    /// phone that is not a valid Indian mobile number gives nothing, so the candidate is never sent to (the senders skip
+    /// a candidate with no number).
     /// </summary>
-    public static class CandidateImportMapper
+    public static class CandidateValues
     {
         // Old or common spellings, matched after Key() has cleaned both sides.
         private static readonly Dictionary<string, string> StateAliases = new(StringComparer.Ordinal)
@@ -54,99 +34,6 @@ namespace SIDH_Api.Integrations.Sidh
             "d/M/yyyy", "d-M-yyyy", "d.M.yyyy", "d-MMM-yyyy", "d MMM yyyy", "d-MMM-yy", "d/M/yy",
             "d/M/yyyy H:mm", "d/M/yyyy H:mm:ss", "d-M-yyyy H:mm:ss",
         };
-
-        /// <summary>
-        /// Maps the rows (in load order) to candidates. <paramref name="stateIdByName"/> is the active States list
-        /// (name to id); a matched candidate carries the list's own spelling of the name and its id.
-        /// </summary>
-        public static IReadOnlyList<SidhCandidate> Map(
-            IReadOnlyList<CandidateImport> rows, IReadOnlyDictionary<string, int> stateIdByName, CandidateImportStats stats)
-        {
-            Dictionary<string, (string Name, int Id)> states = StateIndex(stateIdByName);
-
-            // Last row wins for a candidate_id loaded twice; the order of first appearance is kept.
-            var byId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var result = new List<SidhCandidate>(rows.Count);
-            stats.Rows = rows.Count;
-
-            foreach (CandidateImport row in rows)
-            {
-                string? id = Clean(row.CandidateId);
-                if (id is null)
-                {
-                    stats.NoCandidateId++;
-                    continue;
-                }
-
-                string? phone = Phone(row.Phone);
-                if (phone is null && Clean(row.Phone) is not null)
-                {
-                    stats.BadPhone++;
-                }
-
-                string? rawState = Clean(row.CandidateState) ?? Clean(row.TcState);
-                string? stateName = rawState;
-                int? stateId = null;
-                if (rawState is not null)
-                {
-                    if (MatchState(states, rawState) is (string Name, int Id) match)
-                    {
-                        stateName = match.Name;
-                        stateId = match.Id;
-                    }
-                    else
-                    {
-                        stats.UnmatchedStates[rawState] = stats.UnmatchedStates.GetValueOrDefault(rawState) + 1;
-                    }
-                }
-
-                string? certifiedText = Clean(row.FirstCertifiedDate) ?? Clean(row.TcCDate);
-                DateOnly? certified = Date(certifiedText);
-                if (certified is null && certifiedText is not null)
-                {
-                    stats.BadDate++;
-                }
-
-                // Their preferred language as a code; a value we do not recognise is counted and then ignored, so their
-                // state's language is used instead.
-                string? rawLanguage = Clean(row.PreferredLanguage);
-                string? language = CandidateLanguage.Normalize(rawLanguage);
-                if (rawLanguage is not null && language is null)
-                {
-                    stats.UnknownLanguages[rawLanguage] = stats.UnknownLanguages.GetValueOrDefault(rawLanguage) + 1;
-                }
-
-                var candidate = new SidhCandidate
-                {
-                    ReferenceId = id,
-                    FullName = Clean(row.CandidateName),
-                    MobileNumber = phone,
-                    Gender = Clean(row.Gender),
-                    State = stateName,
-                    StateId = stateId,
-                    District = Clean(row.TcDistrict),
-                    Course = Clean(row.JobRole),
-                    CertificationDate = certified,
-                    TrainingPartner = Clean(row.TpName),
-                    TrainingCentre = Clean(row.TcName),
-                    LanguagePreference = language,
-                };
-
-                if (byId.TryGetValue(id, out int at))
-                {
-                    stats.Duplicates++;
-                    result[at] = candidate;
-                }
-                else
-                {
-                    byId[id] = result.Count;
-                    result.Add(candidate);
-                }
-            }
-
-            stats.Kept = result.Count;
-            return result;
-        }
 
         /// <summary>The active States list (name to id) keyed by <see cref="Key"/>, for <see cref="MatchState"/>.</summary>
         public static Dictionary<string, (string Name, int Id)> StateIndex(IReadOnlyDictionary<string, int> stateIdByName)
@@ -255,7 +142,7 @@ namespace SIDH_Api.Integrations.Sidh
 
         /// <summary>
         /// A date from ISO text (2025-11-14, with or without a time), an Excel day number (45975), or a day-first
-        /// Indian date (14/11/2025, 14-Nov-2025). Day-first is right for a client file from India; the SIDH API reader
+        /// Indian date (14/11/2025, 14-Nov-2025). Day-first is right for data from India; the SIDH API reader
         /// refuses it instead, because there the format is NSDC's to state.
         /// </summary>
         public static DateOnly? Date(string? value)

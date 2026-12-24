@@ -132,24 +132,5 @@ namespace SIDH_Api.Tests
 
             Assert.True(targeting.Matches(Candidate("Haryana")));
         }
-
-        [Fact]
-        public void The_import_reads_the_preferred_language_and_counts_unknown_values()
-        {
-            var rows = new List<CandidateImport>
-            {
-                new() { CandidateId = "CAN_1", Phone = "9000000001", CandidateState = "Haryana", PreferredLanguage = "Marathi" },
-                new() { CandidateId = "CAN_2", Phone = "9000000002", CandidateState = "Haryana", PreferredLanguage = "Klingon" },
-                new() { CandidateId = "CAN_3", Phone = "9000000003", CandidateState = "Haryana" },
-            };
-            var stats = new CandidateImportStats();
-
-            IReadOnlyList<SidhCandidate> candidates = CandidateImportMapper.Map(rows, StateIds, stats);
-
-            Assert.Equal("mr", candidates.Single(c => c.ReferenceId == "CAN_1").LanguagePreference);
-            Assert.Null(candidates.Single(c => c.ReferenceId == "CAN_2").LanguagePreference);
-            Assert.Null(candidates.Single(c => c.ReferenceId == "CAN_3").LanguagePreference);
-            Assert.Equal(1, stats.UnknownLanguages["Klingon"]);
-        }
     }
 }
