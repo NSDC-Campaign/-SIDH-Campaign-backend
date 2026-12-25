@@ -50,5 +50,19 @@ namespace SIDH_Api.Helpers
             string baseUrl = (publicBaseUrl ?? string.Empty).Trim().TrimEnd('/');
             return string.IsNullOrEmpty(baseUrl) ? string.Empty : $"{baseUrl}/form/{token}";
         }
+
+        /// <summary>
+        /// The form link a recipient was given, for the campaign's recipient list. The dialer and WhatsApp record the code
+        /// they hand out (<paramref name="formLinkCode"/>). An SMS carries the recipient's own token instead, so for an SMS
+        /// campaign the token is used, once the SMS has gone out. Null when no link was given or no base URL is set.
+        /// </summary>
+        public static string? RecipientFormUrl(
+            string? publicBaseUrl, string? shortLinkBase, string? channel, string? formLinkCode, string? token, DateTime? sentDate)
+        {
+            bool sentBySms = sentDate is not null && string.Equals(channel, CampaignChannel.Sms, StringComparison.OrdinalIgnoreCase);
+            string? code = !string.IsNullOrWhiteSpace(formLinkCode) ? formLinkCode : sentBySms ? token : null;
+            string url = string.IsNullOrWhiteSpace(code) ? string.Empty : FormLinkUrl(publicBaseUrl, shortLinkBase, code);
+            return url.Length == 0 ? null : url;
+        }
     }
 }

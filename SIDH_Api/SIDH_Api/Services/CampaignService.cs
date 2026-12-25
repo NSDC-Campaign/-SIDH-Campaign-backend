@@ -563,8 +563,11 @@ namespace SIDH_Api.Services
         public async Task<ServiceResult<PagedResult<CampaignRecipientResponse>>> GetRecipientsAsync(
             int campaignId, CampaignRecipientQueryParameters parameters, CancellationToken cancellationToken = default)
         {
-            bool exists = await _db.Campaigns.AnyAsync(c => c.CampaignId == campaignId, cancellationToken);
-            if (!exists)
+            var campaign = await _db.Campaigns.AsNoTracking()
+                .Where(c => c.CampaignId == campaignId)
+                .Select(c => new { c.Channel })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (campaign is null)
             {
                 return ServiceResult<PagedResult<CampaignRecipientResponse>>.Fail(
                     "Campaign not found.", StatusCodes.Status404NotFound);
@@ -594,37 +597,32 @@ namespace SIDH_Api.Services
 
             query = ApplyRecipientSort(query, parameters);
 
-            // The stored code is only the payload, not the full link,
-            // so the public URL is composed here. Without a configured
-            // base URL there is no URL to report, and a bare code shown as a "form
-            // URL" would mislead, so it stays null.
-            string? linkBase = string.IsNullOrWhiteSpace(_app.PublicBaseUrl)
-                ? null
-                : $"{_app.PublicBaseUrl.TrimEnd('/')}/form/";
-
-            List<CampaignRecipientResponse> items = await query
+            var rows = await query
                 .Skip((parameters.Page - 1) * parameters.PageSize)
                 .Take(parameters.PageSize)
-                .Select(r => new CampaignRecipientResponse
+                .Select(r => new
                 {
-                    CampaignRecipientId = r.CampaignRecipientId,
-                    CampaignId = r.CampaignId,
-                    ReferenceId = r.ReferenceId,
-                    DeliveryStatus = r.DeliveryStatus,
-                    FormSubmitted = r.FormSubmitted,
-                    SentDate = r.SentDate,
-                    DeliveredDate = r.DeliveredDate,
-                    SubmittedDate = r.SubmittedDate,
-                    // Only the code for now; turned into the link below.
-                    FormUrl = linkBase == null ? null : r.FormLinkCode,
+                    Item = new CampaignRecipientResponse
+                    {
+                        CampaignRecipientId = r.CampaignRecipientId,
+                        CampaignId = r.CampaignId,
+                        ReferenceId = r.ReferenceId,
+                        DeliveryStatus = r.DeliveryStatus,
+                        FormSubmitted = r.FormSubmitted,
+                        SentDate = r.SentDate,
+                        DeliveredDate = r.DeliveredDate,
+                        SubmittedDate = r.SubmittedDate,
+                    },
+                    r.FormLinkCode,
+                    r.Token,
                 })
                 .ToListAsync(cancellationToken);
 
-            // A short code shows as the short link when App:ShortLinkBase is set (nsdcpmkvy4.in/f/k7m2xq9bh4tw), like in SMS;
-            // an encrypted code as {PublicBaseUrl}/form/{code}.
-            foreach (CampaignRecipientResponse item in items.Where(i => i.FormUrl != null))
+            List<CampaignRecipientResponse> items = rows.ConvertAll(r => r.Item);
+            foreach (var row in rows)
             {
-                item.FormUrl = TemplateVariables.FormLinkUrl(_app.PublicBaseUrl, _app.ShortLinkBase, item.FormUrl!);
+                row.Item.FormUrl = TemplateVariables.RecipientFormUrl(
+                    _app.PublicBaseUrl, _app.ShortLinkBase, campaign.Channel, row.FormLinkCode, row.Token, row.Item.SentDate);
             }
 
             await AddDevicesAsync(campaignId, items, cancellationToken);

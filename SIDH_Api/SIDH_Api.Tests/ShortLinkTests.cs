@@ -109,6 +109,35 @@ namespace SIDH_Api.Tests
                 TemplateVariables.ForCandidate(candidate, PublicBase, "k7m2xq9bh4tw")[TemplateVariables.FormLink]);
         }
 
+        private static readonly DateTime SentAt = new(2026, 12, 25, 6, 30, 0);
+
+        [Fact]
+        public void The_recipient_list_shows_the_same_link_the_sms_carried()
+        {
+            string inSms = TemplateVariables.ForCandidate(new SidhCandidate { ReferenceId = "REF1" }, PublicBase, "k7m2xq9bh4tw", ShortBase)[TemplateVariables.FormLink]!;
+
+            Assert.Equal(inSms, TemplateVariables.RecipientFormUrl(PublicBase, ShortBase, "SMS", null, "k7m2xq9bh4tw", SentAt));
+            // Without the short address, and with only the short address set.
+            Assert.Equal($"{PublicBase}/form/k7m2xq9bh4tw", TemplateVariables.RecipientFormUrl(PublicBase, null, "SMS", null, "k7m2xq9bh4tw", SentAt));
+            Assert.Equal(ShortBase + "k7m2xq9bh4tw", TemplateVariables.RecipientFormUrl(null, ShortBase, "SMS", null, "k7m2xq9bh4tw", SentAt));
+        }
+
+        [Fact]
+        public void The_recipient_list_shows_no_link_nobody_was_given()
+        {
+            Assert.Null(TemplateVariables.RecipientFormUrl(PublicBase, ShortBase, "SMS", null, "k7m2xq9bh4tw", null)); // not sent yet
+            Assert.Null(TemplateVariables.RecipientFormUrl(PublicBase, ShortBase, "IVRS", null, "k7m2xq9bh4tw", SentAt));
+            Assert.Null(TemplateVariables.RecipientFormUrl(PublicBase, ShortBase, "AgentAssisted", null, "k7m2xq9bh4tw", SentAt));
+            Assert.Null(TemplateVariables.RecipientFormUrl(null, null, "SMS", null, "k7m2xq9bh4tw", SentAt)); // no address set
+        }
+
+        [Fact]
+        public void The_recipient_list_prefers_the_link_code_the_dialer_or_whatsapp_recorded()
+        {
+            Assert.Equal(ShortBase + "abcdefgh2345",
+                TemplateVariables.RecipientFormUrl(PublicBase, ShortBase, "AgentAssisted", "abcdefgh2345", "k7m2xq9bh4tw", SentAt));
+        }
+
         [Fact]
         public void The_English_message_with_the_short_link_fits_in_one_SMS()
         {
