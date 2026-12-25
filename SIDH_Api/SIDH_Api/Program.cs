@@ -365,7 +365,8 @@ builder.Services.AddSidhAccessPolicies();
 
 // Add services to the container.
 
-builder.Services.AddControllers();
+// Times are stored in UTC and leave the API marked as UTC, so the browser shows them in Indian time.
+builder.Services.AddControllers().AddUtcJsonTimes();
 
 // JSON responses are sent compressed (ResponseCompression:Enabled); sign-in and token responses never are.
 builder.Services.AddSidhResponseCompression(builder.Configuration);

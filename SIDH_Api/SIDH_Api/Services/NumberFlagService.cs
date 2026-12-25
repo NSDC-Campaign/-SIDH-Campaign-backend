@@ -229,13 +229,13 @@ namespace SIDH_Api.Services
             }
 
             var csv = new StringBuilder();
-            csv.AppendLine("ReferenceId,State,Reason,FlaggedOnUtc,Campaign,Evidence");
+            csv.AppendLine("ReferenceId,State,Reason,FlaggedOnIst,Campaign,Evidence");
             foreach (NumberFlagResponse f in all.Data.Take(MaxExportRows))
             {
                 csv.Append(Cell(f.ReferenceId)).Append(',')
                     .Append(Cell(f.State ?? (f.InSidh ? string.Empty : "(no longer in SIDH)"))).Append(',')
                     .Append(Cell(f.ReasonLabel)).Append(',')
-                    .Append(Cell(f.FlaggedDate.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))).Append(',')
+                    .Append(Cell(f.FlaggedDate.AddMinutes(AnalyticsRules.IstOffsetMinutes).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))).Append(',')
                     .Append(Cell(f.CampaignName ?? f.CampaignId?.ToString(CultureInfo.InvariantCulture))).Append(',')
                     .Append(Cell(f.Detail))
                     .AppendLine();
