@@ -58,6 +58,24 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await _responses.GetStatsAsync(formId, request ?? new FormResponseQueryRequest(), cancellationToken));
         }
 
+        /// <summary>The different answers to one question, for "See all" on a question the candidate types.</summary>
+        [HttpPost("{formId:int}/response-answers")]
+        public async Task<IActionResult> Answers(int formId, [FromBody] FormAnswersRequest request, CancellationToken cancellationToken)
+        {
+            FormAnswersRequest query = request ?? new FormAnswersRequest();
+            var result = await _responses.GetAnswersAsync(formId, query, cancellationToken);
+
+            // These are the candidates' own words, so looking at them is recorded like the responses list.
+            if (result.Success && result.Data is { } page)
+            {
+                await ReadAudit.RecordAsync(_audit, User, ReadAudit.ViewFormAnswers, "Form", formId,
+                    ReadAudit.Describe(page.Page, page.Items.Count, page.TotalCount, query.Filters?.Count ?? 0,
+                        !string.IsNullOrWhiteSpace(query.Search) || !string.IsNullOrWhiteSpace(query.Find)));
+            }
+
+            return ToActionResult(result);
+        }
+
         private IActionResult ToActionResult<T>(ServiceResult<T> result) =>
             StatusCode(result.StatusCode, new
             {

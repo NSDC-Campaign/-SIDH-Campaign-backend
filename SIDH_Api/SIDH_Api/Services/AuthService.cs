@@ -591,6 +591,11 @@ namespace SIDH_Api.Services
         // -------------------------------------------------------- Reset password
         public async Task<ServiceResult<string>> ResetPasswordAsync(ResetPasswordRequest request)
         {
+            if (UserInvites.LooksLikeInvite(request.Token))
+            {
+                return await AcceptInviteAsync(request);
+            }
+
             string cacheKey = ResetCacheKeyPrefix + request.Token;
             if (!_cache.TryGetValue(cacheKey, out int userId))
             {
@@ -618,6 +623,30 @@ namespace SIDH_Api.Services
 
             await _audit.LogAsync(userId, "PasswordReset", nameof(User), userId.ToString());
             return ServiceResult<string>.Ok("Password reset.", "Password has been reset successfully.");
+        }
+
+        /// <summary>A new user choosing their first password from the e-mailed link (see <see cref="UserInvites"/>).</summary>
+        private async Task<ServiceResult<string>> AcceptInviteAsync(ResetPasswordRequest request)
+        {
+            User? user = UserInvites.TryReadUserId(request.Token, out int userId)
+                ? await _db.Users.FirstOrDefaultAsync(u => u.UserId == userId)
+                : null;
+
+            if (user is null || !user.IsActive
+                || !UserInvites.IsValid(request.Token, user.UserId, user.PasswordHash, _jwt.Key, DateTimeOffset.UtcNow))
+            {
+                _logger.LogWarning("Set-password rejected: invalid, used or expired invitation presented.");
+                return ServiceResult<string>.Fail(
+                    "This link has expired or was already used. Ask your administrator to send it again.",
+                    StatusCodes.Status400BadRequest);
+            }
+
+            // From here the link is dead: it was signed over the placeholder that this replaces.
+            user.PasswordHash = PasswordHasher.Hash(request.NewPassword);
+            await _db.SaveChangesAsync();
+            ClearLoginFailures(user.UserName);
+            await _audit.LogAsync(user.UserId, "PasswordSetFromInvite", nameof(User), user.UserId.ToString());
+            return ServiceResult<string>.Ok("Password set.", "Your password is set. You can sign in now.");
         }
 
         // ------------------------------------------------------------- Lockout

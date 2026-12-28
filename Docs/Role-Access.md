@@ -8,16 +8,40 @@ Roles (Super Admin, Admin, Campaign Manager, Supervisor, Agent, Auditor, API Use
 the database and in the sign-in token, but nothing checked them: every signed-in user could call every
 endpoint. This adds the check.
 
-**It is switched off until you configure it.** Each of five policies has a list of allowed roles in
-configuration; a policy with no list lets any signed-in user through, which is today's behaviour. Deploying
-this build changes nothing by itself. Two safeguards:
+**It is switched on since 28-Dec-2026.** The lists for the roles on the Users page ship in `appsettings.json`
+(`Authorization:Roles`); an App Service setting of the same name replaces a list. A policy with no list at all lets
+any signed-in user through, except `DataProtection` and `UserManagement`, which then allow the Super Admin only.
+Two safeguards:
 
 - A user with the **Super Admin** role always passes every policy, so a mistyped list can never make an
   endpoint unreachable. (Rename it with the setting `Authorization__SuperRole` if your top role has another name.)
 - The refusal is logged as a warning (`Access refused: user N holds none of the roles allowed for policy X`),
   with who and which policy, and nothing about the request.
 
-## The six policies
+## Who may do what (as shipped)
+
+| Role | View | Download lists | Create, change, delete, send | Manage users | Privacy tools |
+|---|---|---|---|---|---|
+| Super Admin | Yes | Yes | Yes | Everyone | Yes |
+| Admin | Yes | Yes | Yes | All but Super Admins and Admins | No |
+| Campaign Manager | Yes | Yes | Yes | No | No |
+| Supervisor | Yes | Yes | No | No | No |
+| Auditor | Yes | No | No | No | No |
+| Agent, API User, or no role | No | No | No | No | No |
+
+Phone numbers are masked on screen for every role. Agent and API User are not offered on the Users page.
+
+## The Users page (added 28-Dec-2026)
+
+Account menu > Users, for Super Admin and Admin (`/api/users`). A new user gets an e-mail with a link, valid for 3 days
+and usable once, and chooses their own password; it needs `Email__Password` and `App__PublicBaseUrl`. No table or column
+was added: until a password is chosen, `Users.PasswordHash` holds a random placeholder starting with `invited:`.
+Changing a role or deactivating an account ends that person's sessions at once. Accounts are never deleted. Nobody can
+change their own role or deactivate themself, and the last active Super Admin cannot be demoted or deactivated. Every
+action is in the audit log (`UserCreated`, `UserUpdated`, `UserInviteSent`, `UserDeactivated`, ...), without names or
+e-mail addresses.
+
+## The policies
 
 | Policy | Guards | Used by |
 |---|---|---|
@@ -27,11 +51,12 @@ this build changes nothing by itself. Two safeguards:
 | `ContentManagement` | Uploading, changing and deleting forms and SMS templates | non-read actions on `/api/forms`, `/api/sms-templates` |
 | `Reporting` | Dashboards, statistics, logs, reports, campaign lists and details, form responses, how often one person was contacted, and campaign analytics | every read on the controllers above, all of `/api/dashboard` and form responses, `/api/contact-history` and `/api/analytics` |
 | `DataProtection` | The retention purge, erasure of one person's records, legal holds, the deletion log, a person's consent history, and looking up and correcting a person's submitted answers | all of `/api/retention`, `/api/consent` and `/api/corrections` (reads and changes) |
+| `UserManagement` | The Users page | all of `/api/users` |
+| `DataExport` | Downloading a list as a file (on top of `Reporting`) | `/api/campaigns/{id}/skipped/export`, `/api/number-flags/export` |
 
 **`DataProtection` is different: it is closed by default.** Every other policy lets any signed-in user through until a role list is set. `DataProtection` deletes data, so with no list configured **only the Super Admin** may use it. To give it to a named role (for example a data-protection officer) set `Authorization__Roles__DataProtection`; the Super Admin always keeps access. The purge itself is separately switched off (`Retention__Enabled`) until the Client approves the periods (`Docs/Compliance/SIDH-PRIV-02`).
 
-Not gated, on purpose: sign-in and password flows, the states list, listing and opening forms and templates
-(needed to build a campaign), the candidate form pages, and the provider webhooks (they have their own secrets).
+Not gated, on purpose: sign-in and password flows, the states list, the candidate form pages, and the provider webhooks (they have their own secrets).
 
 **Dependency to remember:** a role that runs campaigns also needs `Reporting`, because opening the campaign
 list and its details is a read.
@@ -60,9 +85,9 @@ ORDER BY u.UserName;
 
 A user with no role at all is refused by every policy that has a list. Give them a role first.
 
-## A proposal to start from
+## The original proposal (history)
 
-Not applied. It is a guess at what each role is for; confirm it against how your team really works.
+Replaced by the table at the top. It was a guess at what each role is for; confirm it against how your team really works.
 
 | Policy | Suggested roles |
 |---|---|
@@ -102,8 +127,8 @@ Opening a section directly (typing the address) leads to a "You do not have acce
 
 Hiding is a courtesy, not the control: the API enforces the same rule on every call, and the answer
 comes from the same code (`ConfiguredRolesHandler.IsPermitted`), so the two cannot disagree. If the
-answer cannot be fetched the SPA shows everything and the API refuses what it must. With no role
-list set, the answer is "yes" to every policy, so nothing is hidden.
+answer cannot be fetched the SPA shows everything and the API refuses what it must. The Users link
+is the exception: it appears only once the API has said yes.
 
 ## Adding an endpoint later
 

@@ -14,5 +14,8 @@ namespace SIDH_Api.Interfaces
 
         /// <summary>Completion dashboard: sent vs submitted counts + per-field breakdown for the current filters.</summary>
         Task<ServiceResult<FormResponseStats>> GetStatsAsync(int formId, FormResponseQueryRequest request, CancellationToken cancellationToken = default);
+
+        /// <summary>The different answers to one question, most common first, paged and searchable.</summary>
+        Task<ServiceResult<PagedResult<FieldValueCount>>> GetAnswersAsync(int formId, FormAnswersRequest request, CancellationToken cancellationToken = default);
     }
 }

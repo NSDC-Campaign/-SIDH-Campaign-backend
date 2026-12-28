@@ -25,6 +25,9 @@ namespace SIDH_Api.Interfaces
     {
         int PeoplePerFile { get; }
 
+        /// <summary>States with fewer people than this share a file with others of the same language.</summary>
+        int SmallStatePeople { get; }
+
         long MaxFileBytes { get; }
 
         /// <summary>The longest one upload can take, answer included.</summary>

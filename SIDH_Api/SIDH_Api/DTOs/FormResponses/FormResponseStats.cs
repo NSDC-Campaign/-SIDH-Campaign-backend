@@ -13,6 +13,16 @@ namespace SIDH_Api.DTOs.FormResponses
     {
         public string Field { get; set; } = string.Empty;
 
+        /// <summary>The candidate types the answer, rather than choosing it from a list.</summary>
+        public bool Typed { get; set; }
+
+        /// <summary>How many answers were given to this question, over all its values.</summary>
+        public int Answers { get; set; }
+
+        /// <summary>How many different answers were given.</summary>
+        public int Distinct { get; set; }
+
+        /// <summary>Every value of a choice question; only the most common ones of a typed question.</summary>
         public List<FieldValueCount> Values { get; set; } = new();
     }
 

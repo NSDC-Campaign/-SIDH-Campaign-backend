@@ -18,7 +18,6 @@ namespace SIDH_Api.Services
     /// </summary>
     public partial class FormService : IFormService
     {
-        private const string FormsFolder = "forms";
         private const int FieldNameMaxLength = 100;
 
         private readonly SidhContext _db;
@@ -733,28 +732,7 @@ namespace SIDH_Api.Services
             }
         }
 
-        private string GetFormsDirectory()
-        {
-            // Development (running on localhost): use the configured local directory
-            // if one is set. Production always uses wwwroot/forms.
-            //
-            // An absolute path is used as-is; a relative path (e.g. "..\\form-templates")
-            // resolves against the project root, so it reliably points at the parent
-            // directory regardless of the process's current working directory.
-            if (_env.IsDevelopment() && !string.IsNullOrWhiteSpace(_storage.DevelopmentPath))
-            {
-                string configured = _storage.DevelopmentPath;
-                string resolved = Path.IsPathRooted(configured)
-                    ? configured
-                    : Path.Combine(_env.ContentRootPath, configured);
-                return Path.GetFullPath(resolved);
-            }
-
-            string webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : _env.WebRootPath;
-            return Path.GetFullPath(Path.Combine(webRoot, FormsFolder));
-        }
+        private string GetFormsDirectory() => FormFiles.DirectoryOf(_env, _storage);
 
         /// <summary>Strips any directory component and rejects anything outside a safe charset.</summary>
         private static string? SanitizeFileName(string? fileName)

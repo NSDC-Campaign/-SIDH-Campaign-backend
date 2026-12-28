@@ -48,7 +48,7 @@ namespace SIDH_Api.Controllers
 
         /// <summary>The list as a CSV file that opens in Excel.</summary>
         [HttpGet("export")]
-        [Authorize(Policy = AccessPolicies.Reporting)]
+        [Authorize(Policy = AccessPolicies.DataExport)]
         public async Task<IActionResult> Export(int campaignId, [FromQuery] string? reason, CancellationToken cancellationToken)
         {
             ServiceResult<string> result = await _skips.ExportCsvAsync(campaignId, reason, GetUserId(), cancellationToken);

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.NumberFlags;
+using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
 
 namespace SIDH_Api.Controllers
@@ -30,6 +31,7 @@ namespace SIDH_Api.Controllers
             ToActionResult(await _flags.ListAsync(query, cancellationToken));
 
         [HttpGet("export")]
+        [Authorize(Policy = AccessPolicies.DataExport)]
         public async Task<IActionResult> Export([FromQuery] NumberFlagQueryParameters query, CancellationToken cancellationToken)
         {
             ServiceResult<string> result = await _flags.ExportCsvAsync(query, GetUserId(), cancellationToken);

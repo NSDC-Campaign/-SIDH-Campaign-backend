@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Common;
 using SIDH_Api.DTOs.FormResponses;
@@ -15,13 +16,21 @@ namespace SIDH_Api.Services
     /// </summary>
     public class FormResponseService : IFormResponseService
     {
+        /// <summary>Values offered per question in the "Add filter" list.</summary>
         private const int MaxDistinctValues = 200;
 
         private readonly SidhContext _db;
+        private readonly IWebHostEnvironment _env;
+        private readonly FormStorageSettings _storage;
+        private readonly ILogger<FormResponseService> _logger;
 
-        public FormResponseService(SidhContext db)
+        public FormResponseService(
+            SidhContext db, IWebHostEnvironment env, IOptions<FormStorageSettings> storage, ILogger<FormResponseService> logger)
         {
             _db = db;
+            _env = env;
+            _storage = storage.Value;
+            _logger = logger;
         }
 
         public async Task<ServiceResult<FormResponseSchema>> GetSchemaAsync(
@@ -58,6 +67,9 @@ namespace SIDH_Api.Services
                     Values = g.Select(x => x.FieldValue)
                         .Where(v => !string.IsNullOrWhiteSpace(v))
                         .Select(v => v!)
+                        // A filter has to match the stored answer exactly, so one holding a phone number or email
+                        // cannot be offered in its hidden form; it is left out.
+                        .Where(v => PiiMasking.HideContacts(v) == v)
                         .Distinct()
                         .OrderBy(v => v)
                         .Take(MaxDistinctValues)
@@ -71,6 +83,7 @@ namespace SIDH_Api.Services
                 FormId = formId,
                 TotalResponses = total,
                 Fields = fields,
+                Choices = FormQuestions.Choices(await ReadFormAsync(formId, cancellationToken)),
             });
         }
 
@@ -127,7 +140,7 @@ namespace SIDH_Api.Services
                 StateId = h.StateId,
                 StateName = h.StateName,
                 Values = detailsByResponse.TryGetValue(h.ResponseId, out var d)
-                    ? d.GroupBy(x => x.FieldName).ToDictionary(g => g.Key, g => g.Last().FieldValue)
+                    ? d.GroupBy(x => x.FieldName).ToDictionary(g => g.Key, g => PiiMasking.HideContacts(g.Last().FieldValue))
                     : new Dictionary<string, string?>(),
             }).ToList();
 
@@ -187,27 +200,9 @@ namespace SIDH_Api.Services
             IQueryable<FormResponse> matchingQuery = BuildFilteredQuery(formId, request);
             int matching = await matchingQuery.CountAsync(cancellationToken);
 
-            var breakdownRows = await matchingQuery
-                .SelectMany(r => r.FormResponseDetails)
-                .Where(d => d.FieldValue != null && d.FieldValue != "")
-                .GroupBy(d => new { d.FieldName, d.FieldValue })
-                .Select(g => new { g.Key.FieldName, g.Key.FieldValue, Count = g.Count() })
-                .ToListAsync(cancellationToken);
-
-            List<FieldBreakdown> fields = breakdownRows
-                .GroupBy(x => x.FieldName)
-                .Select(g => new FieldBreakdown
-                {
-                    Field = g.Key,
-                    Values = g
-                        .OrderByDescending(x => x.Count)
-                        .ThenBy(x => x.FieldValue)
-                        .Take(MaxDistinctValues)
-                        .Select(x => new FieldValueCount { Value = x.FieldValue!, Count = x.Count })
-                        .ToList(),
-                })
-                .OrderBy(f => f.Field)
-                .ToList();
+            List<AnswerCount> answers = await CountAnswersAsync(matchingQuery, null, cancellationToken);
+            List<FieldBreakdown> fields = AnswerBreakdown.Build(
+                answers, FormQuestions.Read(await ReadFormAsync(formId, cancellationToken)));
 
             // Device used, for the matching submissions the candidates filled themselves.
             var bySummary = await matchingQuery
@@ -269,6 +264,64 @@ namespace SIDH_Api.Services
                 SubmittedByDevice = submittedByDevice,
                 OpenedByDevice = openedByDevice,
             });
+        }
+
+        public async Task<ServiceResult<PagedResult<FieldValueCount>>> GetAnswersAsync(
+            int formId, FormAnswersRequest request, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(request.Field))
+            {
+                return ServiceResult<PagedResult<FieldValueCount>>.Fail("Choose a question.", StatusCodes.Status400BadRequest);
+            }
+
+            List<AnswerCount> answers = await CountAnswersAsync(
+                BuildFilteredQuery(formId, request), request.Field.Trim(), cancellationToken);
+            return ServiceResult<PagedResult<FieldValueCount>>.Ok(
+                AnswerBreakdown.Find(answers, request.Find, request.Page, request.PageSize));
+        }
+
+        /// <summary>How often each answer was given, for one question or for all of them.</summary>
+        private static async Task<List<AnswerCount>> CountAnswersAsync(
+            IQueryable<FormResponse> responses, string? field, CancellationToken cancellationToken)
+        {
+            IQueryable<FormResponseDetail> details = responses
+                .SelectMany(r => r.FormResponseDetails)
+                .Where(d => d.FieldValue != null && d.FieldValue != "");
+            if (field is not null)
+            {
+                details = details.Where(d => d.FieldName == field);
+            }
+
+            var rows = await details
+                .GroupBy(d => new { d.FieldName, d.FieldValue })
+                .Select(g => new { g.Key.FieldName, g.Key.FieldValue, Count = g.Count() })
+                .ToListAsync(cancellationToken);
+            return rows.ConvertAll(x => new AnswerCount(x.FieldName, x.FieldValue!, x.Count));
+        }
+
+        /// <summary>The form's HTML file, or null when it cannot be read.</summary>
+        private async Task<string?> ReadFormAsync(int formId, CancellationToken cancellationToken)
+        {
+            string? file = Path.GetFileName(await _db.Forms.AsNoTracking()
+                .Where(f => f.FormId == formId)
+                .Select(f => f.HtmlFile)
+                .FirstOrDefaultAsync(cancellationToken));
+            if (string.IsNullOrWhiteSpace(file))
+            {
+                return null;
+            }
+
+            try
+            {
+                return await File.ReadAllTextAsync(Path.Combine(FormFiles.DirectoryOf(_env, _storage), file), cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The page still works: questions are listed by name, typed ones are told by their answers, and
+                // choices show as stored.
+                _logger.LogWarning(ex, "Could not read form template {File} for the responses page.", file);
+                return null;
+            }
         }
 
         /// <summary>

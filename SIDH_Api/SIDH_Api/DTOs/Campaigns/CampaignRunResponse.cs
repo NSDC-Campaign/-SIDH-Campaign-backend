@@ -40,6 +40,9 @@ namespace SIDH_Api.DTOs.Campaigns
 
         public string? StoppedReason { get; set; }
 
+        /// <summary>Stopped only because Tata Tele has too many campaigns running: wait, then resume. See StoppedReason for its own words.</summary>
+        public bool GatewayBusy { get; set; }
+
         public string? LastError { get; set; }
 
         public DateTime CreatedDate { get; set; }

@@ -67,6 +67,8 @@ namespace SIDH_Api.Services.Providers.Sms
 
         public int PeoplePerFile => _settings.EffectivePeoplePerFile;
 
+        public int SmallStatePeople => _settings.EffectiveSmallStatePeople;
+
         public long MaxFileBytes => _settings.EffectiveMaxFileBytes;
 
         // The upload, twice at most (a refused token), each with a login.
@@ -303,7 +305,7 @@ namespace SIDH_Api.Services.Providers.Sms
                 BulkSmsOutcome.Accepted => SmsProviderResult.Accepted(result.ProviderCampaignId!),
                 BulkSmsOutcome.Unknown => SmsProviderResult.Uncertain(
                     $"{result.Error} It may have been sent: check the Tata Tele portal before sending again."),
-                _ => SmsProviderResult.Halted(result.Error ?? "Tata Tele did not accept the SMS."),
+                _ => SmsProviderResult.Halted(SmsGatewayBusy.Explain(result.Error ?? "Tata Tele did not accept the SMS.")),
             };
         }
 

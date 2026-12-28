@@ -145,11 +145,11 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
-        public void The_other_policies_still_default_to_open()
+        public void The_policies_that_neither_delete_data_nor_manage_users_still_default_to_open()
         {
             IConfiguration none = Config();
 
-            foreach (string policy in AccessPolicies.All.Where(p => p != AccessPolicies.DataProtection))
+            foreach (string policy in AccessPolicies.All.Except(AccessPolicies.ClosedUntilConfigured))
             {
                 Assert.True(ConfiguredRolesHandler.IsPermitted(none, User("Agent"), policy), $"{policy} must stay open by default.");
             }

@@ -23,6 +23,11 @@ namespace SIDH_Api.Services.Providers.Sms
         /// <summary>Most people in one file. Each file becomes one campaign on the Tata Tele portal.</summary>
         public int PeoplePerFile { get; set; } = 150_000;
 
+        /// <summary>
+        /// States with fewer people than this share a file with others of the same language; bigger ones get their own.
+        /// </summary>
+        public int SmallStatePeople { get; set; } = 10_000;
+
         /// <summary>A new file starts at this size even with fewer people. Tata Tele's limit is 5 MB.</summary>
         public double MaxFileMegabytes { get; set; } = 4.5;
 
@@ -33,6 +38,8 @@ namespace SIDH_Api.Services.Providers.Sms
         public int TimeoutSeconds { get; set; } = 30;
 
         public int EffectivePeoplePerFile => Math.Clamp(PeoplePerFile, 1, 1_000_000);
+
+        public int EffectiveSmallStatePeople => Math.Clamp(SmallStatePeople, 0, 1_000_000);
 
         /// <summary>Kept under Tata Tele's 5 MB whatever is configured.</summary>
         public long EffectiveMaxFileBytes => (long)(Math.Clamp(MaxFileMegabytes, 0.1, 4.6) * 1024 * 1024);

@@ -55,7 +55,7 @@ namespace SIDH_Api.DTOs.Campaigns
         public string Message { get; set; } = string.Empty;
     }
 
-    /// <summary>How many people a send reaches in each language (POST api/campaigns/{id}/sms-count). Sends nothing.</summary>
+    /// <summary>The files a send is made of, in the order they go out (POST api/campaigns/{id}/sms-count). Sends nothing.</summary>
     public class CampaignSmsCountResponse
     {
         public int People { get; set; }
@@ -66,18 +66,35 @@ namespace SIDH_Api.DTOs.Campaigns
         /// <summary>People whose language is none of the campaign's. They get no SMS.</summary>
         public int WithoutLanguage { get; set; }
 
-        public List<CampaignSmsLanguageCount> Languages { get; set; } = new();
+        /// <summary>People without a valid mobile number. They get no SMS.</summary>
+        public int WithoutNumber { get; set; }
+
+        /// <summary>States with fewer people than this share a file with others of the same language.</summary>
+        public int SmallStatePeople { get; set; }
+
+        /// <summary>In sending order: small states together by language, then the big states from smallest to biggest.</summary>
+        public List<CampaignSmsPlanRow> Plan { get; set; } = new();
     }
 
-    public class CampaignSmsLanguageCount
+    /// <summary>One row of the plan: a big state, or the small states of one language together.</summary>
+    public class CampaignSmsPlanRow
     {
-        public string Language { get; set; } = string.Empty;
-
+        /// <summary>"Hindi".</summary>
         public string LanguageName { get; set; } = string.Empty;
+
+        /// <summary>Smallest first.</summary>
+        public List<CampaignSmsPlanState> States { get; set; } = new();
 
         public int People { get; set; }
 
         public int Files { get; set; }
+    }
+
+    public class CampaignSmsPlanState
+    {
+        public string State { get; set; } = string.Empty;
+
+        public int People { get; set; }
     }
 
     public class SendTestSmsRequest

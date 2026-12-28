@@ -15,6 +15,7 @@ namespace SIDH_Api.Helpers
     public static class ReadAudit
     {
         public const string ViewFormResponses = "ViewFormResponses";
+        public const string ViewFormAnswers = "ViewFormAnswers";
         public const string ViewCampaignRecipients = "ViewCampaignRecipients";
         public const string ViewSkippedCandidates = "ViewSkippedCandidates";
 

@@ -50,7 +50,10 @@ public partial class CampaignRun
     /// </summary>
     public string? LastReferenceId { get; set; }
 
-    /// <summary>The operator's choices (selection, re-included candidates) as JSON, so a resumed run sends to the same people.</summary>
+    /// <summary>
+    /// The operator's choices (selection, re-included candidates) as JSON, so a resumed run sends to the same people, and
+    /// how many SMS files the send takes (see PlannedSmsFiles).
+    /// </summary>
     public string RequestJson { get; set; } = null!;
 
     /// <summary>Why the run halted or was stopped.</summary>

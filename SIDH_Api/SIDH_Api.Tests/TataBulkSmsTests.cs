@@ -411,6 +411,84 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
+        public void Small_states_share_a_file_by_language_then_big_states_go_from_smallest_to_biggest()
+        {
+            var groups = SmsFileGroups.Order(new SmsStateCount[]
+            {
+                new("hi", "UTTAR PRADESH", 400_000), new("hi", "BIHAR", 77_000), new("hi", "DELHI", 8_400), new("as", "ASSAM", 52_000),
+                new("hi", "CHANDIGARH", 1_200), new("en", "GOA", 126), new("hi", "GOA", 0), new("en", "BIHAR", 40), new("te", "TELANGANA", 10_000),
+            }, 10_000);
+
+            Assert.Equal(new[]
+            {
+                "en: BIHAR, GOA = 166 in 1", "hi: CHANDIGARH, DELHI = 9600 in 1", "te: TELANGANA = 10000 in 1",
+                "as: ASSAM = 52000 in 1", "hi: BIHAR = 77000 in 1", "hi: UTTAR PRADESH = 400000 in 3",
+            }, groups.Select(g => $"{g.Language}: {string.Join(", ", g.States.Select(s => s.State))} = {g.People} in {g.Files(150_000)}"));
+        }
+
+        [Fact]
+        public void A_small_state_limit_of_zero_gives_every_state_its_own_file()
+        {
+            var groups = SmsFileGroups.Order(new SmsStateCount[] { new("hi", "DELHI", 5), new("hi", "BIHAR", 3) }, 0);
+
+            Assert.Equal(new[] { "BIHAR", "DELHI" }, groups.Select(g => Assert.Single(g.States).State));
+            Assert.Empty(SmsFileGroups.Order(Array.Empty<SmsStateCount>(), 0));
+        }
+
+        [Fact]
+        public void The_planned_files_are_kept_beside_the_operators_choices()
+        {
+            var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            string choices = System.Text.Json.JsonSerializer.Serialize(
+                new SIDH_Api.DTOs.Campaigns.ExecuteCampaignRequest { ReferenceIds = new List<string> { "R1" }, IncludeAllPending = true }, web);
+            Assert.Null(PlannedSmsFiles.Read(choices));
+
+            string kept = PlannedSmsFiles.Write(PlannedSmsFiles.Write(choices, 7), 9);
+
+            Assert.Equal(9, PlannedSmsFiles.Read(kept));
+            var back = System.Text.Json.JsonSerializer.Deserialize<SIDH_Api.DTOs.Campaigns.ExecuteCampaignRequest>(kept, web)!;
+            Assert.Equal(new[] { "R1" }, back.ReferenceIds);
+            Assert.True(back.IncludeAllPending);
+        }
+
+        [Fact]
+        public void A_run_expects_the_planned_files_once_they_are_known()
+        {
+            var run = new CampaignRun { Status = CampaignRunStatus.Running, Channel = "SMS", Total = 150, Sent = 100 };
+            var files = new[] { File(SmsFileStatus.Submitted, 100), File(SmsFileStatus.Failed, 50) };
+
+            Assert.Equal(20, CampaignRunService.ToResponse(run, new SmsFileProgress(files, 100, Planned: 20)).FilesExpected);
+            Assert.Equal(1, CampaignRunService.ToResponse(run, new SmsFileProgress(files, 100, Planned: 0)).FilesExpected);
+        }
+
+        [Fact]
+        public async Task Too_many_campaigns_at_tata_is_shown_as_busy_with_the_original_error()
+        {
+            const string tatas = "Maximum Limit Of 3 Active Campaigns Reached. Please Try Again After Some Time.";
+            var (provider, handler) = Build();
+            handler.Upload = _ => Json($"{{\"message\":\"{tatas}\"}}", (HttpStatusCode)429);
+
+            BulkSmsResult file = await provider.SendFileAsync(Template, new byte[] { 1 }, "f.xlsx", Ct);
+            Assert.Equal(BulkSmsOutcome.NotSent, file.Outcome);
+            Assert.True(SmsGatewayBusy.Is(file.Error));
+
+            SmsProviderResult single = await provider.SendAsync(One(), null, Ct);
+            Assert.StartsWith("Tata Tele is busy", single.ErrorMessage);
+            Assert.Contains(tatas, single.ErrorMessage);
+
+            var run = new CampaignRun { Status = CampaignRunStatus.Halted, Channel = "SMS", StoppedReason = $"File 4 was not sent. {file.Error}" };
+            Assert.True(CampaignRunService.ToResponse(run).GatewayBusy);
+            Assert.Contains(tatas, CampaignRunService.ToResponse(run).StoppedReason);
+
+            // Resumed, stopped for good, or stopped for another reason: not busy.
+            run.Status = CampaignRunStatus.Stopped;
+            Assert.False(CampaignRunService.ToResponse(run).GatewayBusy);
+            Assert.False(SmsGatewayBusy.Is("Tata Tele refused the file (HTTP 400): Insufficient balance"));
+            Assert.Equal("Insufficient balance", SmsGatewayBusy.Explain("Insufficient balance"));
+            Assert.False(SmsGatewayBusy.Is(null));
+        }
+
+        [Fact]
         public void Each_language_has_its_own_test_recipient()
         {
             Assert.NotEqual(TestRecipient.For("hi"), TestRecipient.For("en"));

@@ -174,12 +174,12 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
-        public void Forms_and_templates_are_open_to_read_but_gated_to_change()
+        public void Forms_and_templates_need_reporting_to_read_and_content_management_to_change()
         {
             ControllerModel forms = Controller("Forms", ("List", new[] { "GET" }), ("Upload", new[] { "POST" }));
             Apply(forms);
 
-            Assert.Equal(new string?[] { null, AccessPolicies.ContentManagement }, PoliciesOn(forms));
+            Assert.Equal(new string?[] { AccessPolicies.Reporting, AccessPolicies.ContentManagement }, PoliciesOn(forms));
         }
 
         [Fact]

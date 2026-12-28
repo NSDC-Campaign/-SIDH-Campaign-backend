@@ -39,6 +39,7 @@ builder.Services.AddDbContext<SidhContext>(options =>
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
 builder.Services.AddMemoryCache();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<ISessionValidator, SessionValidator>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
 // The audit trail records where each action came from, so it needs the current request.

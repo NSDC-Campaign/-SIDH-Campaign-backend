@@ -29,6 +29,8 @@ namespace SIDH_Api.Services.Providers.Sms
 
         public int PeoplePerFile => new TataBulkSmsSettings().EffectivePeoplePerFile;
 
+        public int SmallStatePeople => new TataBulkSmsSettings().EffectiveSmallStatePeople;
+
         public long MaxFileBytes => new TataBulkSmsSettings().EffectiveMaxFileBytes;
 
         public TimeSpan UploadTimeout => TimeSpan.FromMinutes(1);

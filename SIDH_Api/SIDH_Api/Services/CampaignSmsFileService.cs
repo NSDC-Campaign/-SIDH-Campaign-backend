@@ -181,26 +181,46 @@ namespace SIDH_Api.Services
         {
             IReadOnlyDictionary<string, string> names = await LanguageNamesAsync(cancellationToken);
             List<string> available = plan.Texts.Select(t => t.Template.Language).ToList();
-            Dictionary<string, int> counts = people
-                .GroupBy(p => SmsLanguage.For(p, available, plan.StateLanguages) ?? string.Empty)
-                .ToDictionary(g => g.Key, g => g.Count());
-            List<CampaignSmsLanguageCount> languages = available.Select(code =>
+            var counts = new Dictionary<(string Language, string State), int>();
+            var stateNames = new Dictionary<string, string>();
+            int withoutLanguage = 0;
+            int withoutNumber = 0;
+            foreach (SidhCandidate person in people)
             {
-                int count = counts.GetValueOrDefault(code);
-                return new CampaignSmsLanguageCount
+                if (TataBulkSmsProvider.ToBulkNumber(person.MobileNumber) is null)
                 {
-                    Language = code,
-                    LanguageName = names.GetValueOrDefault(code, code),
-                    People = count,
-                    Files = (int)Math.Ceiling(count / (double)Math.Max(1, plan.Provider.PeoplePerFile)),
-                };
-            }).OrderBy(l => l.LanguageName, StringComparer.Ordinal).ToList();
+                    withoutNumber++;
+                    continue;
+                }
+
+                if (SmsLanguage.For(person, available, plan.StateLanguages) is not { } language)
+                {
+                    withoutLanguage++;
+                    continue;
+                }
+
+                string state = SmsFileGroups.StateKey(person.State);
+                stateNames.TryAdd(state, state.Length == 0 ? "State not known" : person.State!.Trim());
+                counts[(language, state)] = counts.GetValueOrDefault((language, state)) + 1;
+            }
+
+            List<CampaignSmsPlanRow> rows = SmsFileGroups
+                .Order(counts.Select(c => new SmsStateCount(c.Key.Language, c.Key.State, c.Value)), plan.Provider.SmallStatePeople)
+                .Select(g => new CampaignSmsPlanRow
+                {
+                    LanguageName = names.GetValueOrDefault(g.Language, g.Language),
+                    States = g.States.Select(s => new CampaignSmsPlanState { State = stateNames[s.State], People = s.People }).ToList(),
+                    People = g.People,
+                    Files = g.Files(plan.Provider.PeoplePerFile),
+                }).ToList();
             return new CampaignSmsCountResponse
             {
-                People = languages.Sum(l => l.People),
-                Files = languages.Sum(l => l.Files),
-                WithoutLanguage = counts.GetValueOrDefault(string.Empty),
-                Languages = languages,
+                People = rows.Sum(r => r.People),
+                Files = rows.Sum(r => r.Files),
+                WithoutLanguage = withoutLanguage,
+                WithoutNumber = withoutNumber,
+                SmallStatePeople = plan.Provider.SmallStatePeople,
+                Plan = rows,
             };
         }
 
@@ -244,7 +264,7 @@ namespace SIDH_Api.Services
 
             foreach ((SmsFileText text, List<string> people) in parts)
             {
-                (SmsFileRunEnd end, string? reason) = await SendLanguageAsync(
+                (SmsFileRunEnd end, string? reason) = await SendGroupAsync(
                     run, campaign, plan, text, approved[text.Template.Language], people, tickedWrongNumbers, owner, stoppingToken);
                 if (end != SmsFileRunEnd.Done)
                 {
@@ -256,19 +276,15 @@ namespace SIDH_Api.Services
         }
 
         /// <summary>
-        /// The queue split by the language each person gets, keeping its order. People whose language the campaign does not
-        /// have are recorded as skipped. Null when the run is no longer to be sent.
+        /// The queue split into the groups that share files, in the order they go out (see SmsFileGroups). People without a
+        /// valid number, or whose language the campaign does not have, are recorded as skipped and so do not count towards
+        /// the size of their state. Null when the run is no longer to be sent.
         /// </summary>
         private async Task<List<(SmsFileText Text, List<string> People)>?> SplitAsync(
             CampaignRun run, Campaign campaign, SmsFilePlan plan, List<string> queue, string owner, CancellationToken stoppingToken)
         {
-            if (plan.Texts.Count == 1)
-            {
-                return new List<(SmsFileText, List<string>)> { (plan.Texts[0], queue) };
-            }
-
             List<string> available = plan.Texts.Select(t => t.Template.Language).ToList();
-            Dictionary<string, List<string>> byLanguage = available.ToDictionary(l => l, _ => new List<string>());
+            var byState = new Dictionary<(string Language, string State), List<string>>();
             foreach (string[] ids in queue.Chunk(Chunk))
             {
                 if (stoppingToken.IsCancellationRequested || !await StillRunningAsync(run, owner))
@@ -282,12 +298,21 @@ namespace SIDH_Api.Services
                 {
                     if (!found.TryGetValue(id, out SidhCandidate? candidate))
                     {
-                        // Gone meanwhile: any file will do, preparing it leaves them out and records why.
-                        byLanguage[available[0]].Add(id);
+                        skipped.Add(new SkipEntry(id, SkipReason.NotSent, "No longer in the candidate list."));
+                    }
+                    else if (TataBulkSmsProvider.ToBulkNumber(candidate.MobileNumber) is null)
+                    {
+                        skipped.Add(new SkipEntry(id, SkipReason.NoMobile, null, candidate.StateId));
                     }
                     else if (SmsLanguage.For(candidate, available, plan.StateLanguages) is { } language)
                     {
-                        byLanguage[language].Add(id);
+                        (string, string) key = (language, SmsFileGroups.StateKey(candidate.State));
+                        if (!byState.TryGetValue(key, out List<string>? same))
+                        {
+                            byState[key] = same = new List<string>();
+                        }
+
+                        same.Add(id);
                     }
                     else
                     {
@@ -304,11 +329,29 @@ namespace SIDH_Api.Services
                         .SetProperty(r => r.LeaseUntil, now + _settings.Lease), stoppingToken);
             }
 
-            return plan.Texts.Select(t => (t, byLanguage[t.Template.Language])).ToList();
+            List<SmsFileGroup> groups = SmsFileGroups.Order(
+                byState.Select(s => new SmsStateCount(s.Key.Language, s.Key.State, s.Value.Count)), plan.Provider.SmallStatePeople);
+            await SavePlannedFilesAsync(run, groups.Sum(g => g.Files(plan.Provider.PeoplePerFile)), owner, stoppingToken);
+            return groups.Select(g => (
+                plan.Texts.First(t => t.Template.Language == g.Language),
+                g.States.SelectMany(s => byState[(s.Language, s.State)]).ToList())).ToList();
         }
 
-        /// <summary>Sends everyone who gets one language, in as many files as needed.</summary>
-        private async Task<(SmsFileRunEnd End, string? Reason)> SendLanguageAsync(
+        /// <summary>
+        /// Keeps how many files the whole send takes with the run's choices, for its progress card: the ones already there
+        /// plus those still to come.
+        /// </summary>
+        private async Task SavePlannedFilesAsync(CampaignRun run, int toCome, string owner, CancellationToken cancellationToken)
+        {
+            int there = await _db.CampaignSmsFiles
+                .CountAsync(f => f.CampaignRunId == run.CampaignRunId && f.Status != SmsFileStatus.Failed, cancellationToken);
+            string json = PlannedSmsFiles.Write(run.RequestJson, there + toCome);
+            await _db.CampaignRuns.Where(r => r.CampaignRunId == run.CampaignRunId && r.LeaseOwner == owner)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.RequestJson, json), cancellationToken);
+        }
+
+        /// <summary>Sends one group of people, who all get the same language, in as many files as needed.</summary>
+        private async Task<(SmsFileRunEnd End, string? Reason)> SendGroupAsync(
             CampaignRun run, Campaign campaign, SmsFilePlan plan, SmsFileText text, BulkSmsTemplate template, List<string> queue,
             HashSet<string> tickedWrongNumbers, string owner, CancellationToken stoppingToken)
         {
@@ -733,10 +776,11 @@ namespace SIDH_Api.Services
                 .Where(f => f.CampaignRunId == runId).OrderBy(f => f.FileNumber).ToListAsync(cancellationToken);
             await MarkLostAsync(files, cancellationToken);
             ResolvedSmsProvider resolved = await _providers.ResolveAsync(cancellationToken: cancellationToken);
-            int languages = await _db.CampaignRuns.AsNoTracking().Where(r => r.CampaignRunId == runId)
-                .Select(r => r.Campaign.CampaignSmsTemplates.Count).FirstOrDefaultAsync(cancellationToken);
+            var run = await _db.CampaignRuns.AsNoTracking().Where(r => r.CampaignRunId == runId)
+                .Select(r => new { Languages = r.Campaign.CampaignSmsTemplates.Count, r.RequestJson }).FirstOrDefaultAsync(cancellationToken);
             return new SmsFileProgress(
-                files, (resolved.Provider as IBulkSmsProvider)?.PeoplePerFile, languages, await LanguageNamesAsync(cancellationToken));
+                files, (resolved.Provider as IBulkSmsProvider)?.PeoplePerFile, run?.Languages ?? 0, await LanguageNamesAsync(cancellationToken),
+                PlannedSmsFiles.Read(run?.RequestJson));
         }
 
         /// <summary>
@@ -871,7 +915,7 @@ namespace SIDH_Api.Services
                     "Test SMS sent. Check that it arrives and that its link opens the form. Answers from a test link are not saved."),
                 BulkSmsOutcome.Unknown => ServiceResult<string>.Fail(
                     $"{sent.Error} The test may still arrive: wait a few minutes before trying again.", StatusCodes.Status502BadGateway),
-                _ => ServiceResult<string>.Fail(sent.Error ?? "Tata Tele did not accept the test SMS.", StatusCodes.Status502BadGateway),
+                _ => ServiceResult<string>.Fail(SmsGatewayBusy.Explain(sent.Error ?? "Tata Tele did not accept the test SMS."), StatusCodes.Status502BadGateway),
             };
         }
 

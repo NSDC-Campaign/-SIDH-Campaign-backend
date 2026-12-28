@@ -19,9 +19,11 @@ namespace SIDH_Api.Interfaces
     public sealed record SmsFilePlanResult(bool ByFile, SmsFilePlan? Plan, string? Problem);
 
     /// <param name="Languages">How many languages the campaign is sent in; each needs its own files.</param>
+    /// <param name="Planned">How many files the whole send takes, once its people have been grouped; null before that.</param>
     /// <param name="LanguageNames">"hi" to "Hindi".</param>
     public sealed record SmsFileProgress(
-        IReadOnlyList<CampaignSmsFile> Files, int? PeoplePerFile, int Languages = 1, IReadOnlyDictionary<string, string>? LanguageNames = null);
+        IReadOnlyList<CampaignSmsFile> Files, int? PeoplePerFile, int Languages = 1, IReadOnlyDictionary<string, string>? LanguageNames = null,
+        int? Planned = null);
 
     public enum SmsFileRunEnd
     {
@@ -46,7 +48,7 @@ namespace SIDH_Api.Interfaces
         /// <summary>What the send dialog shows before anything is sent: the message in each language, and any problem.</summary>
         Task<ServiceResult<CampaignSmsCheckResponse>> CheckAsync(int campaignId, CancellationToken cancellationToken = default);
 
-        /// <summary>How many of these people get the SMS in each language, and in how many files.</summary>
+        /// <summary>The files these people would be sent in, in order. SendAsync builds the same ones.</summary>
         Task<CampaignSmsCountResponse> CountAsync(SmsFilePlan plan, IReadOnlyList<SidhCandidate> people, CancellationToken cancellationToken = default);
 
         /// <summary>

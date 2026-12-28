@@ -56,6 +56,15 @@ namespace SIDH_Api.DTOs.FormResponses
         public string? Disposition { get; set; }
     }
 
+    /// <summary>Asks for the answers to one question, for the submissions the other filters match.</summary>
+    public class FormAnswersRequest : FormResponseQueryRequest
+    {
+        public string Field { get; set; } = string.Empty;
+
+        /// <summary>Text to look for in the answers to this question; null/empty = all of them.</summary>
+        public string? Find { get; set; }
+    }
+
     /// <summary>One submission, pivoted to a field→value map.</summary>
     public class FormResponseRow
     {
@@ -114,5 +123,11 @@ namespace SIDH_Api.DTOs.FormResponses
         public long TotalResponses { get; set; }
 
         public List<FormFieldOptions> Fields { get; set; } = new();
+
+        /// <summary>
+        /// Question → stored value → the wording the form shows for it ("1" → "Training centre did not provide…").
+        /// For display only: filters still send the stored value.
+        /// </summary>
+        public Dictionary<string, Dictionary<string, string>> Choices { get; set; } = new();
     }
 }

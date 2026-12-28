@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
 namespace SIDH_Api.Helpers
 {
     /// <summary>
@@ -15,7 +18,7 @@ namespace SIDH_Api.Helpers
     /// the server and handed straight to the gateway — it never passes through a
     /// response at all.
     /// </summary>
-    public static class PiiMasking
+    public static partial class PiiMasking
     {
         /// <summary>
         /// Masks a phone number to its last four digits: "9818818891" becomes
@@ -66,6 +69,55 @@ namespace SIDH_Api.Helpers
             }
 
             return new string(masked);
+        }
+
+        public const string HiddenNumber = "[number hidden]";
+        public const string HiddenEmail = "[email hidden]";
+
+        // Digits of any script (\d covers Hindi, Tamil… numerals), with at most two separators between them.
+        [GeneratedRegex(@"\+?\d(?:[\s\-.()]{0,2}\d){8,}")]
+        private static partial Regex LongNumber();
+
+        // "a@b" with or without a dot covers emails and UPI ids; spaces around the @ count only when a dot follows.
+        [GeneratedRegex(@"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)*|[\w.+\-]+\s{0,2}@\s{0,2}[\w\-]+(?:\.[\w\-]+)+")]
+        private static partial Regex Email();
+
+        /// <summary>
+        /// Hides phone numbers and emails inside text a candidate typed, leaving the rest readable. Other long numbers
+        /// (Aadhaar, account numbers) are hidden with them. Names cannot be recognised and are not touched.
+        /// </summary>
+        public static string? HideContacts(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
+
+            string withoutEmails = Email().Replace(text, HiddenEmail);
+            return LongNumber().Replace(withoutEmails, m => IsContactNumber(m.Value) ? HiddenNumber : m.Value);
+        }
+
+        // A run of 9 or more digits, or a spaced or dashed number shaped like a phone. A salary range such as
+        // "10000-15000" is neither, so it stays.
+        private static bool IsContactNumber(string match)
+        {
+            var digits = new List<int>();
+            int run = 0;
+            int longestRun = 0;
+            foreach (char c in match)
+            {
+                if (char.IsDigit(c))
+                {
+                    digits.Add(CharUnicodeInfo.GetDecimalDigitValue(c));
+                    longestRun = Math.Max(longestRun, ++run);
+                }
+                else
+                {
+                    run = 0;
+                }
+            }
+
+            return longestRun >= 9 || match[0] == '+' || digits.Count >= 11 || (digits.Count == 10 && digits[0] >= 6);
         }
 
         /// <summary>

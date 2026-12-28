@@ -12,10 +12,10 @@ namespace SIDH_Api.Helpers
     ///
     /// Until now every signed-in user could call every endpoint: roles existed in the database and
     /// in the token but were never checked. This adds the check without guessing who should be
-    /// allowed to do what. Five named policies cover the API; each has a list of allowed roles in
-    /// configuration, and <b>a policy with no list lets any signed-in user through</b>, which is
-    /// exactly today's behaviour. Nothing changes until an administrator decides, per policy, which
-    /// roles may use it (App Service settings, e.g. <c>Authorization__Roles__Reporting</c> =
+    /// allowed to do what. Named policies cover the API; each has a list of allowed roles in
+    /// configuration, and <b>a policy with no list lets any signed-in user through</b>, except for
+    /// those in <see cref="ClosedUntilConfigured"/>. The lists for the roles on the Users page ship in
+    /// appsettings.json; an App Service setting of the same name replaces a list (e.g. <c>Authorization__Roles__Reporting</c> =
     /// <c>Admin,Supervisor,Auditor</c>).
     ///
     /// Two safeguards against locking people out:
@@ -49,13 +49,20 @@ namespace SIDH_Api.Helpers
         /// </summary>
         public const string DataProtection = "DataProtection";
 
+        /// <summary>Adding, changing and deactivating staff accounts. Closed (super-admin only) with no list, like DataProtection.</summary>
+        public const string UserManagement = "UserManagement";
+
+        /// <summary>Downloading lists as files. Needed on top of the policy for reading the same list on screen.</summary>
+        public const string DataExport = "DataExport";
+
         public static readonly string[] All =
         {
             CandidateDirectory, CampaignOperations, Messaging, ContentManagement, Reporting, DataProtection,
+            UserManagement, DataExport,
         };
 
         /// <summary>Policies that are closed (super-admin only) until a role list is configured, instead of open.</summary>
-        public static readonly string[] ClosedUntilConfigured = { DataProtection };
+        public static readonly string[] ClosedUntilConfigured = { DataProtection, UserManagement };
 
         /// <summary>The role that always passes. Overridable with Authorization:SuperRole.</summary>
         public const string DefaultSuperRole = "Super Admin";
@@ -156,9 +163,7 @@ namespace SIDH_Api.Helpers
 
             string[] allowed = AllowedRoles(configuration, policyName);
 
-            string superRole = configuration["Authorization:SuperRole"] is { Length: > 0 } configured
-                ? configured
-                : AccessPolicies.DefaultSuperRole;
+            string superRole = SuperRole(configuration);
 
             string[] held = user.FindAll(ClaimTypes.Role).Select(c => c.Value).ToArray();
             bool isSuper = held.Any(r => string.Equals(r, superRole, StringComparison.OrdinalIgnoreCase));
@@ -172,6 +177,10 @@ namespace SIDH_Api.Helpers
 
             return isSuper || held.Any(r => allowed.Contains(r, StringComparer.OrdinalIgnoreCase));
         }
+
+        /// <summary>The name of the role that always passes.</summary>
+        public static string SuperRole(IConfiguration configuration) =>
+            configuration["Authorization:SuperRole"] is { Length: > 0 } configured ? configured : AccessPolicies.DefaultSuperRole;
 
         /// <summary>
         /// The roles allowed for a policy. Accepts a comma/semicolon separated string (convenient
@@ -205,9 +214,9 @@ namespace SIDH_Api.Helpers
                 ["Dashboard"] = (AccessPolicies.Reporting, AccessPolicies.Reporting),
                 // These POSTs are queries (they take a filter body), so they are reads.
                 ["FormResponses"] = (AccessPolicies.Reporting, AccessPolicies.Reporting),
-                // Listing forms and templates is needed to build a campaign; only changing them is gated.
-                ["Forms"] = (null, AccessPolicies.ContentManagement),
-                ["SmsTemplates"] = (null, AccessPolicies.ContentManagement),
+                // Listing forms and templates needs no more than reading campaigns does; the candidate's own pages are anonymous.
+                ["Forms"] = (AccessPolicies.Reporting, AccessPolicies.ContentManagement),
+                ["SmsTemplates"] = (AccessPolicies.Reporting, AccessPolicies.ContentManagement),
                 ["Ivrs"] = (AccessPolicies.Reporting, AccessPolicies.Messaging),
                 ["Sms"] = (AccessPolicies.Reporting, AccessPolicies.Messaging),
                 ["WhatsApp"] = (AccessPolicies.Reporting, AccessPolicies.Messaging),
@@ -231,6 +240,8 @@ namespace SIDH_Api.Helpers
                 ["ContactHistory"] = (AccessPolicies.Reporting, AccessPolicies.Reporting),
                 // The analytics dashboard: aggregated counts only, like the existing dashboard.
                 ["Analytics"] = (AccessPolicies.Reporting, AccessPolicies.Reporting),
+                // Staff accounts: administrators only, for reads too (the list holds names and e-mail addresses).
+                ["Users"] = (AccessPolicies.UserManagement, AccessPolicies.UserManagement),
             };
 
         /// <summary>

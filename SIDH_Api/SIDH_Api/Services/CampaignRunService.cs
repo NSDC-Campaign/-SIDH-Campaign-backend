@@ -717,7 +717,9 @@ namespace SIDH_Api.Services
             response.ByFile = true;
             response.FilesSubmitted = progress.Files.Count(f => f.Status == SmsFileStatus.Submitted);
             response.FilesExpected = CampaignRunStatus.IsActive(run.Status) && progress.PeoplePerFile is int perFile
-                ? ExpectedFiles(progress.Files, response.Remaining, perFile, progress.Languages)
+                ? progress.Planned is int planned
+                    ? Math.Max(planned, progress.Files.Count(f => f.Status != SmsFileStatus.Failed))
+                    : ExpectedFiles(progress.Files, response.Remaining, perFile, progress.Languages)
                 : progress.Files.Count(f => f.Status != SmsFileStatus.Failed);
             response.Files = progress.Files.Select(f => new CampaignSmsFileResponse
             {
@@ -757,6 +759,7 @@ namespace SIDH_Api.Services
                 ExcludedWrongNumber = run.ExcludedWrongNumber,
                 ExcludedResponded = run.ExcludedResponded,
                 StoppedReason = run.StoppedReason,
+                GatewayBusy = run.Status == CampaignRunStatus.Halted && SmsGatewayBusy.Is(run.StoppedReason),
                 LastError = run.LastError,
                 CreatedDate = Utc(run.CreatedDate),
                 UpdatedDate = Utc(run.UpdatedDate),
