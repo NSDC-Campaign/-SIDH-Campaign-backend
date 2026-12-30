@@ -160,6 +160,30 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
+        public void A_persons_history_is_unpacked_campaign_by_campaign()
+        {
+            // Campaigns 0 and 9 share the first number; campaign 10 opens the second.
+            long first = 11L + (8L << 54);
+            List<AnalyticsRules.HistoryEntry>? history = AnalyticsRules.UnpackHistory($"{first},15", campaignCount: 12, entries: 3);
+
+            Assert.Equal(
+                new[]
+                {
+                    new AnalyticsRules.HistoryEntry(0, Responded: true, Initiated: true, Reached: false),
+                    new AnalyticsRules.HistoryEntry(9, Responded: false, Initiated: false, Reached: false),
+                    new AnalyticsRules.HistoryEntry(10, Responded: true, Initiated: true, Reached: true),
+                },
+                history);
+        }
+
+        [Theory]
+        [InlineData("20", 2)] // twice in one campaign: 10 + 10
+        [InlineData("10", 2)] // more rows than campaigns found
+        [InlineData("3", 1)]  // flags without being a recipient
+        public void A_history_that_does_not_add_up_is_refused_not_guessed(string packed, int entries) =>
+            Assert.Null(AnalyticsRules.UnpackHistory(packed, campaignCount: 3, entries));
+
+        [Fact]
         public void The_dashboard_needs_the_reporting_policy()
         {
             Assert.True(RoleAccessConvention.Table.TryGetValue("Analytics", out var access));

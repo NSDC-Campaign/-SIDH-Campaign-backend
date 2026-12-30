@@ -22,8 +22,9 @@ namespace SIDH_Api.Services
     /// includes every campaign aimed at a chosen state.
     ///
     /// Two kinds of work, chosen for speed at lakhs of recipients:
-    ///  - People: one set-based query works out, per recipient, whether they were contacted, reached and responded.
-    ///    Only those small rows come back (no names or numbers), and the unique counts are made here.
+    ///  - People: one set-based query works out, per recipient, whether they were contacted, reached and responded, and
+    ///    puts people with the same history (same campaigns, same outcome in each) into one group. Only the groups and
+    ///    their sizes come back, never a row per person.
     ///  - Communications: one set-based query counts messages and calls by channel, status, day and hour; only the
     ///    groups come back.
     /// </summary>
@@ -37,6 +38,12 @@ namespace SIDH_Api.Services
         /// <summary>The per-state key for people in campaigns aimed at several states, or none. Real state ids start at 1.</summary>
         private const int NoState = 0;
 
+        /// <summary>
+        /// Seconds one query of this page may take. After a restart or an idle time the database reads everything from
+        /// disk, and the default of 30 then ended the first load with an error.
+        /// </summary>
+        private const int QueryTimeoutSeconds = 60;
+
         private readonly SidhContext _db;
         private readonly ICampaignSkipService? _skips;
         private readonly ILogger<AnalyticsService>? _logger;
@@ -48,8 +55,11 @@ namespace SIDH_Api.Services
             _logger = logger;
         }
 
-        /// <summary>One recipient of one campaign and what happened to them.</summary>
-        private sealed record Fact(int CampaignId, string ReferenceId, string CampaignChannel, int StateId, bool Responded, bool Initiated, bool Reached);
+        /// <summary>
+        /// What happened in one campaign to a group of people with the same history. A group in several campaigns has one
+        /// fact per campaign with the same <paramref name="Group"/> number, so its people are counted once.
+        /// </summary>
+        private sealed record Fact(int CampaignId, int Group, long People, string CampaignChannel, int StateId, bool Responded, bool Initiated, bool Reached);
 
         /// <summary>Communications grouped by channel, status and (optionally) Indian day and hour.</summary>
         private sealed class AttemptBucket
@@ -67,6 +77,8 @@ namespace SIDH_Api.Services
 
         public async Task<ServiceResult<AnalyticsDashboardResponse>> GetDashboardAsync(Filter filter, CancellationToken cancellationToken = default)
         {
+            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
+
             var response = new AnalyticsDashboardResponse
             {
                 From = filter.From?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -274,20 +286,31 @@ namespace SIDH_Api.Services
         /// <summary>A person's state: their campaign's, when it is aimed at exactly one state.</summary>
         private static int StateOf(CampaignInfo campaign) => campaign.StateIds.Count == 1 ? campaign.StateIds[0] : NoState;
 
-        private static long Distinct(IEnumerable<Fact> facts) =>
-            facts.Select(f => f.ReferenceId).Distinct(StringComparer.OrdinalIgnoreCase).LongCount();
+        private static long Distinct(IEnumerable<Fact> facts)
+        {
+            var seen = new HashSet<int>();
+            long people = 0;
+            foreach (Fact f in facts)
+            {
+                if (seen.Add(f.Group)) people += f.People;
+            }
+
+            return people;
+        }
 
         private static Unique Count(IEnumerable<Fact> facts)
         {
-            var targeted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var responded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var targeted = new HashSet<int>();
+            var responded = new HashSet<int>();
+            long targetedPeople = 0;
+            long respondedPeople = 0;
             foreach (Fact f in facts)
             {
-                targeted.Add(f.ReferenceId);
-                if (f.Responded) responded.Add(f.ReferenceId);
+                if (targeted.Add(f.Group)) targetedPeople += f.People;
+                if (f.Responded && responded.Add(f.Group)) respondedPeople += f.People;
             }
 
-            return new Unique(targeted.Count, responded.Count);
+            return new Unique(targetedPeople, respondedPeople);
         }
 
         // ------------------------------------------------------------------ the two heavy reads
@@ -303,6 +326,12 @@ namespace SIDH_Api.Services
         // not take the memory the rest of the app needs; when memory was short the uncapped query queued for its grant
         // past every time-out, while capped it ran in under two seconds (spilling to disk when it must). Campaign ids
         // travel as one JSON parameter; statuses are our own constants written into the text as literals.
+        //
+        // The people query, measured at 19 lakh recipient rows on one core with 1 GB for the database (processor time):
+        //  - stacking all the tables and returning a row per recipient: 7.8 s, and 382 MB read;
+        //  - the same with a text per person (STRING_AGG): 20.5 s, which took over a minute on the live database;
+        //  - as now, 2 to 5 s for 4 to 100 campaigns: recipients come from a narrow index, everything else is only looked
+        //    up for the few people it changes, and a person's campaigns are packed into numbers, which group cheaply.
 
         /// <summary>Campaign ids as a table: <c>ids(CampaignId)</c>.</summary>
         private const string IdsCte = "ids AS (SELECT CAST([value] AS INT) AS CampaignId FROM OPENJSON(@ids))";
@@ -310,14 +339,13 @@ namespace SIDH_Api.Services
         private static SqlParameter IdsParameter(IEnumerable<int> ids) =>
             new("@ids", SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(ids) };
 
-        /// <summary>One row per recipient, as the SQL returns it.</summary>
-        private sealed class FactRow
+        /// <summary>People with the same history, as the SQL returns them (see <see cref="AnalyticsRules.UnpackHistory"/>).</summary>
+        private sealed class HistoryRow
         {
-            public int CampaignId { get; set; }
-            public string ReferenceId { get; set; } = string.Empty;
-            public bool Responded { get; set; }
-            public bool Initiated { get; set; }
-            public bool Reached { get; set; }
+            /// <summary>The recipient rows behind one person: one per campaign.</summary>
+            public int Entries { get; set; }
+            public string Packed { get; set; } = string.Empty;
+            public long People { get; set; }
         }
 
         /// <summary>Every recipient of the campaigns, with their state (see <see cref="StateOf"/>) and what happened to them.</summary>
@@ -328,58 +356,115 @@ namespace SIDH_Api.Services
                 return new List<Fact>();
             }
 
-            // One row per recipient: everything known about that person in that campaign, from every table, grouped once.
-            // Rows from the response and log tables only count for someone who is actually a recipient (IsRecipient).
+            List<int> ids = campaigns.Select(c => c.Id).ToList();
+            List<Fact>? facts = ToFacts(await LoadHistoriesAsync(ids, onePerPerson: false, cancellationToken), campaigns);
+
+            // A campaign that lists someone twice cannot be unpacked: read again with such rows merged first (slower).
+            return facts
+                ?? ToFacts(await LoadHistoriesAsync(ids, onePerPerson: true, cancellationToken), campaigns)
+                ?? throw new InvalidOperationException("The analytics people query returned a history that cannot be read.");
+        }
+
+        /// <summary>One fact per group and campaign; null when a history cannot be unpacked.</summary>
+        private static List<Fact>? ToFacts(List<HistoryRow> rows, List<CampaignInfo> campaigns)
+        {
+            var facts = new List<Fact>();
+            for (int group = 0; group < rows.Count; group++)
+            {
+                HistoryRow row = rows[group];
+                if (UnpackHistory(row.Packed, campaigns.Count, row.Entries) is not { } history)
+                {
+                    return null;
+                }
+
+                foreach (HistoryEntry h in history)
+                {
+                    CampaignInfo c = campaigns[h.CampaignIndex];
+                    facts.Add(new Fact(c.Id, group, row.People, c.Channel, StateOf(c), h.Responded, h.Initiated, h.Reached));
+                }
+            }
+
+            return facts;
+        }
+
+        private async Task<List<HistoryRow>> LoadHistoriesAsync(List<int> ids, bool onePerPerson, CancellationToken cancellationToken)
+        {
+            // c: each campaign's place in the packed numbers (which number, and its weight in it). Whole numbers of ours
+            // only, written as literals so the database knows exactly how many campaigns there are.
+            string places = string.Join(", ", ids.Select((id, i) => string.Create(CultureInfo.InvariantCulture,
+                $"({id}, {i / CampaignsPerNumber}, CAST({1L << (BitsPerCampaign * (i % CampaignsPerNumber))} AS BIGINT))")));
+            int numbers = (ids.Count + CampaignsPerNumber - 1) / CampaignsPerNumber;
+            string sums = string.Join(", ", Enumerable.Range(0, numbers)
+                .Select(n => numbers == 1 ? "SUM(Flags * Weight) AS N0" : $"SUM(CASE WHEN Number = {n} THEN Flags * Weight ELSE 0 END) AS N{n}"));
+            string columns = string.Join(", ", Enumerable.Range(0, numbers).Select(n => $"N{n}"));
+            string packed = string.Join(", N',', ", Enumerable.Range(0, numbers).Select(n => $"N{n}"));
+            string recipients = onePerPerson
+                ? "(SELECT CampaignId, ReferenceId, MAX(SentDate) AS SentDate FROM dbo.CampaignRecipients WHERE CampaignId IN (SELECT CampaignId FROM c) GROUP BY CampaignId, ReferenceId)"
+                : "dbo.CampaignRecipients";
+
+            // extra: what the recipients index does not say. A person's own row carries the sent mark of every message
+            // (it is stamped together with the log), so ordinary "Sent" rows of the big SMS log are not read at all.
             string sql = $"""
-                WITH {IdsCte},
+                WITH c AS (SELECT CampaignId, Number, Weight FROM (VALUES {places}) AS v (CampaignId, Number, Weight)),
+                withoutLogs AS (
+                    SELECT CampaignId FROM c
+                    WHERE NOT EXISTS (SELECT 1 FROM dbo.SMSLogs AS s WHERE s.CampaignId = c.CampaignId)
+                      AND NOT EXISTS (SELECT 1 FROM dbo.WhatsAppLogs AS w WHERE w.CampaignId = c.CampaignId)
+                ),
                 ev AS (
-                    SELECT CampaignId, ReferenceId, 0 AS Responded,
-                           CASE WHEN SentDate IS NOT NULL OR (DeliveryStatus IS NOT NULL AND DeliveryStatus <> N'{SmsStatus.Pending}') THEN 1 ELSE 0 END AS Init,
-                           CASE WHEN DeliveredDate IS NOT NULL THEN 1 ELSE 0 END AS Reached,
-                           1 AS IsRecipient
-                    FROM dbo.CampaignRecipients WHERE CampaignId IN (SELECT CampaignId FROM ids)
+                    SELECT CampaignId, ReferenceId, 1 AS Responded, 0 AS Init, 0 AS Reached
+                    FROM dbo.FormResponses
+                    WHERE CampaignId IN (SELECT CampaignId FROM c) AND (Disposition IS NULL OR Disposition = N'{ResponseDisposition.Completed}')
                     UNION ALL
-                    SELECT CampaignId, ReferenceId,
-                           CASE WHEN Disposition IS NULL OR Disposition = N'{ResponseDisposition.Completed}' THEN 1 ELSE 0 END, 0, 0, 0
-                    FROM dbo.FormResponses WHERE CampaignId IN (SELECT CampaignId FROM ids)
+                    SELECT CampaignId, ReferenceId, 0, 1, 0
+                    FROM dbo.CampaignRecipients
+                    WHERE CampaignId IN (SELECT CampaignId FROM c) AND SentDate IS NULL AND DeliveryStatus <> N'{SmsStatus.Pending}'
                     UNION ALL
-                    SELECT CampaignId, ReferenceId, 0,
-                           CASE WHEN SentDate IS NOT NULL OR (DeliveryStatus IS NOT NULL AND DeliveryStatus <> N'{SmsStatus.Pending}') THEN 1 ELSE 0 END,
-                           CASE WHEN DeliveryStatus = N'{SmsStatus.Delivered}' THEN 1 ELSE 0 END, 0
-                    FROM dbo.SMSLogs WHERE CampaignId IN (SELECT CampaignId FROM ids)
+                    SELECT CampaignId, ReferenceId, 0, 0, 1
+                    FROM dbo.CampaignRecipients
+                    WHERE CampaignId IN (SELECT CampaignId FROM withoutLogs) AND DeliveredDate IS NOT NULL
+                    UNION ALL
+                    SELECT CampaignId, ReferenceId, 0, 1, CASE WHEN DeliveryStatus = N'{SmsStatus.Delivered}' THEN 1 ELSE 0 END
+                    FROM dbo.SMSLogs
+                    WHERE CampaignId IN (SELECT CampaignId FROM c) AND DeliveryStatus NOT IN (N'{SmsStatus.Sent}', N'{SmsStatus.Pending}')
                     UNION ALL
                     SELECT CampaignId, ReferenceId, 0,
                            CASE WHEN SentDate IS NOT NULL OR (DeliveryStatus IS NOT NULL AND DeliveryStatus <> N'{WhatsAppStatus.Pending}') THEN 1 ELSE 0 END,
-                           CASE WHEN DeliveryStatus IN (N'{WhatsAppStatus.Delivered}', N'{WhatsAppStatus.Read}') THEN 1 ELSE 0 END, 0
-                    FROM dbo.WhatsAppLogs WHERE CampaignId IN (SELECT CampaignId FROM ids)
+                           CASE WHEN DeliveryStatus IN (N'{WhatsAppStatus.Delivered}', N'{WhatsAppStatus.Read}') THEN 1 ELSE 0 END
+                    FROM dbo.WhatsAppLogs WHERE CampaignId IN (SELECT CampaignId FROM c)
                     UNION ALL
                     SELECT CampaignId, ReferenceId, 0,
                            CASE WHEN StartedOn IS NOT NULL OR EndedOn IS NOT NULL OR (CallStatus IS NOT NULL AND CallStatus <> N'{IvrsCallStatus.Pending}') THEN 1 ELSE 0 END,
-                           CASE WHEN CallStatus IN (N'{IvrsCallStatus.Completed}', N'Answered') THEN 1 ELSE 0 END, 0
-                    FROM dbo.IVRSLogs WHERE CampaignId IN (SELECT CampaignId FROM ids)
+                           CASE WHEN CallStatus IN (N'{IvrsCallStatus.Completed}', N'Answered') THEN 1 ELSE 0 END
+                    FROM dbo.IVRSLogs WHERE CampaignId IN (SELECT CampaignId FROM c)
                     UNION ALL
                     SELECT CampaignId, ReferenceId, 0, 1,
-                           CASE WHEN Answered = 1 OR CallStatus IN (N'{IvrsCallStatus.Completed}', N'Answered') THEN 1 ELSE 0 END, 0
-                    FROM dbo.DialerCalls WHERE CampaignId IN (SELECT CampaignId FROM ids)
-                )
-                SELECT CampaignId, ReferenceId,
-                       CAST(MAX(Responded) AS BIT) AS Responded, CAST(MAX(Init) AS BIT) AS Initiated, CAST(MAX(Reached) AS BIT) AS Reached
-                FROM ev
-                GROUP BY CampaignId, ReferenceId
-                HAVING MAX(IsRecipient) = 1
+                           CASE WHEN Answered = 1 OR CallStatus IN (N'{IvrsCallStatus.Completed}', N'Answered') THEN 1 ELSE 0 END
+                    FROM dbo.DialerCalls WHERE CampaignId IN (SELECT CampaignId FROM c)
+                ),
+                extra AS (
+                    SELECT CampaignId, ReferenceId, MAX(Responded) AS Responded, MAX(Init) AS Init, MAX(Reached) AS Reached
+                    FROM ev
+                    GROUP BY CampaignId, ReferenceId
+                ),
+                facts AS (
+                    SELECT r.ReferenceId, c.Number, c.Weight,
+                           {PresentFlag}
+                           + CASE WHEN x.Responded = 1 THEN {RespondedFlag} ELSE 0 END
+                           + CASE WHEN r.SentDate IS NOT NULL OR x.Init = 1 THEN {InitiatedFlag} ELSE 0 END
+                           + CASE WHEN x.Reached = 1 THEN {ReachedFlag} ELSE 0 END AS Flags
+                    FROM {recipients} AS r
+                    JOIN c ON c.CampaignId = r.CampaignId
+                    LEFT JOIN extra AS x ON x.CampaignId = r.CampaignId AND x.ReferenceId = r.ReferenceId
+                ),
+                people AS (SELECT COUNT(*) AS Entries, {sums} FROM facts GROUP BY ReferenceId),
+                histories AS (SELECT Entries, {columns}, COUNT_BIG(*) AS People FROM people GROUP BY Entries, {columns})
+                SELECT Entries, CONCAT({packed}, N'') AS Packed, People
+                FROM histories
                 OPTION (RECOMPILE, MAX_GRANT_PERCENT = 10)
                 """;
 
-            List<FactRow> rows = await _db.Database
-                .SqlQueryRaw<FactRow>(sql, IdsParameter(campaigns.Select(c => c.Id)))
-                .ToListAsync(cancellationToken);
-
-            Dictionary<int, CampaignInfo> byId = campaigns.ToDictionary(c => c.Id);
-            return rows.Select(r =>
-            {
-                CampaignInfo c = byId[r.CampaignId];
-                return new Fact(r.CampaignId, r.ReferenceId, c.Channel, StateOf(c), r.Responded, r.Initiated, r.Reached);
-            }).ToList();
+            return await _db.Database.SqlQueryRaw<HistoryRow>(sql).ToListAsync(cancellationToken);
         }
 
         /// <summary>Messages and calls as the SQL returns them, grouped.</summary>
@@ -409,10 +494,14 @@ namespace SIDH_Api.Services
             string sql = $"""
                 WITH {IdsCte},
                 attempts AS (
-                    SELECT N'SMS' AS Source, c.Channel, l.DeliveryStatus AS Status, COALESCE(l.SentDate, l.DeliveredDate) AS [When]
+                    -- In two parts, so the many sent rows come from a narrow index that has no delivered date.
+                    SELECT N'SMS' AS Source, c.Channel, l.DeliveryStatus AS Status, l.SentDate AS [When]
                     FROM dbo.SMSLogs AS l JOIN dbo.Campaigns AS c ON c.CampaignId = l.CampaignId
-                    WHERE l.CampaignId IN (SELECT CampaignId FROM ids)
-                      AND (l.SentDate IS NOT NULL OR (l.DeliveryStatus IS NOT NULL AND l.DeliveryStatus <> N'{SmsStatus.Pending}'))
+                    WHERE l.CampaignId IN (SELECT CampaignId FROM ids) AND l.SentDate IS NOT NULL
+                    UNION ALL
+                    SELECT N'SMS', c.Channel, l.DeliveryStatus, l.DeliveredDate
+                    FROM dbo.SMSLogs AS l JOIN dbo.Campaigns AS c ON c.CampaignId = l.CampaignId
+                    WHERE l.CampaignId IN (SELECT CampaignId FROM ids) AND l.SentDate IS NULL AND l.DeliveryStatus <> N'{SmsStatus.Pending}'
                     UNION ALL
                     SELECT N'WhatsApp', c.Channel, l.DeliveryStatus, COALESCE(l.SentDate, l.DeliveredDate, l.ReadDate)
                     FROM dbo.WhatsAppLogs AS l JOIN dbo.Campaigns AS c ON c.CampaignId = l.CampaignId
@@ -438,8 +527,11 @@ namespace SIDH_Api.Services
                     WHERE r.CampaignId IN (SELECT CampaignId FROM ids)
                       AND c.Channel NOT IN (N'{CampaignChannel.AgentAssisted}', N'{CampaignChannel.Ivrs}')
                       AND (r.SentDate IS NOT NULL OR (r.DeliveryStatus IS NOT NULL AND r.DeliveryStatus <> N'{SmsStatus.Pending}'))
-                      AND NOT EXISTS (SELECT 1 FROM dbo.SMSLogs AS s WHERE s.CampaignId = r.CampaignId)
-                      AND NOT EXISTS (SELECT 1 FROM dbo.WhatsAppLogs AS w WHERE w.CampaignId = r.CampaignId)
+                      -- Asked per campaign, not per recipient: campaigns with logs are then not read here at all.
+                      AND r.CampaignId IN (
+                          SELECT i.CampaignId FROM ids AS i
+                          WHERE NOT EXISTS (SELECT 1 FROM dbo.SMSLogs AS s WHERE s.CampaignId = i.CampaignId)
+                            AND NOT EXISTS (SELECT 1 FROM dbo.WhatsAppLogs AS w WHERE w.CampaignId = i.CampaignId))
                 ),
                 stamped AS (SELECT Source, Channel, Status, DATEADD(MINUTE, {IstOffsetMinutes}, [When]) AS LocalWhen FROM attempts)
                 SELECT Source, Channel, Status, CAST(LocalWhen AS DATE) AS Day, DATEPART(HOUR, LocalWhen) AS Hour, COUNT_BIG(*) AS Count

@@ -223,11 +223,14 @@ namespace SIDH_Api.Services
         private IQueryable<CampaignSkip> StillSkipped(IReadOnlyCollection<int> campaignIds)
         {
             List<int> ids = campaignIds.ToList();
-            return _db.CampaignSkips.AsNoTracking()
-                .Where(s => ids.Contains(s.CampaignId))
-                .Where(s => !_db.CampaignRecipients.Any(r =>
-                    r.CampaignId == s.CampaignId && r.ReferenceId == s.ReferenceId && (r.SentDate != null || r.FormSubmitted)));
+            return StillSkipped(_db).Where(s => ids.Contains(s.CampaignId));
         }
+
+        /// <summary>The same for every campaign (also used by the Candidates page).</summary>
+        internal static IQueryable<CampaignSkip> StillSkipped(SidhContext db) =>
+            db.CampaignSkips.AsNoTracking()
+                .Where(s => !db.CampaignRecipients.Any(r =>
+                    r.CampaignId == s.CampaignId && r.ReferenceId == s.ReferenceId && (r.SentDate != null || r.FormSubmitted)));
 
         private IQueryable<CampaignSkip> Filtered(int campaignId, string? reason, string? search)
         {

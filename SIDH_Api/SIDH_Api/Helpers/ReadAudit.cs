@@ -18,6 +18,8 @@ namespace SIDH_Api.Helpers
         public const string ViewFormAnswers = "ViewFormAnswers";
         public const string ViewCampaignRecipients = "ViewCampaignRecipients";
         public const string ViewSkippedCandidates = "ViewSkippedCandidates";
+        public const string ViewCandidates = "ViewCandidates";
+        public const string ExportCandidates = "ExportCandidates";
 
         public static string Describe(int page, int returned, int total, int filterCount, bool searched)
         {

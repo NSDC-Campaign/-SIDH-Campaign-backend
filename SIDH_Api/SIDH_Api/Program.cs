@@ -77,6 +77,7 @@ builder.Services.AddHostedService<CampaignRunWorker>();
 builder.Services.AddScoped<ICampaignAudienceService, CampaignAudienceService>();
 builder.Services.AddScoped<ICampaignRecipientService, CampaignRecipientService>();
 builder.Services.AddScoped<ICampaignSkipService, CampaignSkipService>();
+builder.Services.AddScoped<ICandidateSearchService, CandidateSearchService>();
 builder.Services.AddScoped<IFormService, FormService>();
 builder.Services.AddScoped<IFormResponseService, FormResponseService>();
 builder.Services.AddScoped<IStateService, StateService>();

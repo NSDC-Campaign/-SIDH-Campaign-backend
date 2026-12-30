@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace SIDH_Api.Helpers
 {
     /// <summary>
@@ -212,5 +214,49 @@ namespace SIDH_Api.Helpers
 
         private static IEnumerable<string> Split(string? value) =>
             (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        // ------------------------------------------------------------------ people's histories
+
+        // A person's campaigns are packed into whole numbers: each campaign has a fixed place of six bits holding the sum of
+        // the flags below, ten campaigns to a number.
+
+        /// <summary>The person is a recipient of this campaign.</summary>
+        public const int PresentFlag = 8;
+        public const int RespondedFlag = 1;
+        public const int InitiatedFlag = 2;
+        public const int ReachedFlag = 4;
+        public const int BitsPerCampaign = 6;
+        public const int CampaignsPerNumber = 10;
+
+        /// <summary>One campaign in a person's history; the index is its place in the list the numbers were packed from.</summary>
+        public readonly record struct HistoryEntry(int CampaignIndex, bool Responded, bool Initiated, bool Reached);
+
+        /// <summary>
+        /// Reads the numbers ("10,0,704") back into campaigns. Null when they do not add up to <paramref name="entries"/>
+        /// single recipient rows, i.e. a campaign lists the person more than once.
+        /// </summary>
+        public static List<HistoryEntry>? UnpackHistory(string packed, int campaignCount, int entries)
+        {
+            string[] numbers = packed.Split(',');
+            var history = new List<HistoryEntry>(entries);
+            for (int i = 0; i < campaignCount; i++)
+            {
+                long number = long.Parse(numbers[i / CampaignsPerNumber], NumberStyles.None, CultureInfo.InvariantCulture);
+                int flags = (int)(number >> (BitsPerCampaign * (i % CampaignsPerNumber))) & ((1 << BitsPerCampaign) - 1);
+                if (flags == 0)
+                {
+                    continue;
+                }
+
+                if (flags < PresentFlag || flags >= PresentFlag * 2)
+                {
+                    return null;
+                }
+
+                history.Add(new HistoryEntry(i, (flags & RespondedFlag) != 0, (flags & InitiatedFlag) != 0, (flags & ReachedFlag) != 0));
+            }
+
+            return history.Count == entries ? history : null;
+        }
     }
 }

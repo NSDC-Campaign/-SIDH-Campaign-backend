@@ -1,0 +1,449 @@
+using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using SIDH_Api.DTOs;
+using SIDH_Api.DTOs.Candidates;
+using SIDH_Api.Entities;
+using SIDH_Api.Helpers;
+using SIDH_Api.Integrations.Sidh;
+using SIDH_Api.Interfaces;
+
+namespace SIDH_Api.Services
+{
+    /// <inheritdoc cref="ICandidateSearchService"/>
+    /// <remarks>
+    /// Built for lakhs of people on a small database. The list walks an index in reference ID order and stops after one
+    /// page; only the total has to read everything that matches, so it is a request of its own.
+    /// </remarks>
+    public sealed class CandidateSearchService : ICandidateSearchService
+    {
+        public const int MaxExportRows = 200000;
+        public const int MaxPageSize = 100;
+        public const int MaxCampaignOptions = 500;
+
+        /// <summary>People looked up at a time while writing a download.</summary>
+        private const int ExportSlice = 5000;
+
+        /// <summary>Seconds one query may take: after an idle time the database reads everything from disk.</summary>
+        private const int QueryTimeoutSeconds = 60;
+
+        private static readonly TimeSpan IstOffset = TimeSpan.FromMinutes(330);
+        private const string StateSpellingsKey = "candidate-search:state-spellings";
+
+        private readonly SidhContext _db;
+        private readonly IStateService _states;
+        private readonly IMemoryCache _cache;
+
+        public CandidateSearchService(SidhContext db, IStateService states, IMemoryCache cache)
+        {
+            _db = db;
+            _states = states;
+            _cache = cache;
+        }
+
+        /// <summary>One matching row of a source table. No campaign for people who were not contacted.</summary>
+        private sealed class Hit
+        {
+            public string ReferenceId { get; set; } = string.Empty;
+            public string Status { get; set; } = string.Empty;
+            public int CampaignId { get; set; }
+            public DateTime? When { get; set; }
+            public string? Reason { get; set; }
+            public string? Detail { get; set; }
+            public int? StateId { get; set; }
+        }
+
+        public async Task<ServiceResult<CandidatePage>> GetPageAsync(CandidateSearchPageQuery query, CancellationToken cancellationToken = default)
+        {
+            if (CandidateStatus.Check(query) is { } problem)
+            {
+                return ServiceResult<CandidatePage>.Fail(problem);
+            }
+
+            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
+            int size = Math.Clamp(query.PageSize, 1, MaxPageSize);
+            int page = Math.Clamp(query.Page, 1, int.MaxValue / size);
+            Filter filter = await ReadFilterAsync(query, cancellationToken);
+
+            // One more than the page, to know whether there is a next one.
+            List<string> references = await People(filter)
+                .OrderBy(r => r)
+                .Skip((page - 1) * size)
+                .Take(size + 1)
+                .ToListAsync(cancellationToken);
+            bool hasNext = references.Count > size;
+
+            return ServiceResult<CandidatePage>.Ok(new CandidatePage
+            {
+                Items = await LoadRowsAsync(filter, references.Take(size).ToList(), cancellationToken),
+                Page = page,
+                PageSize = size,
+                HasNext = hasNext,
+            });
+        }
+
+        public async Task<ServiceResult<CandidateCount>> CountAsync(CandidateSearchQuery query, CancellationToken cancellationToken = default)
+        {
+            if (CandidateStatus.Check(query) is { } problem)
+            {
+                return ServiceResult<CandidateCount>.Fail(problem);
+            }
+
+            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
+            Filter filter = await ReadFilterAsync(query, cancellationToken);
+            var count = new CandidateCount { People = await People(filter).CountAsync(cancellationToken) };
+            count.Entries = await CountEntriesAsync(filter, count.People, cancellationToken);
+
+            if (filter.Status == CandidateStatus.Skipped)
+            {
+                var byReason = await Skipped(filter with { Reason = null })
+                    .GroupBy(h => h.Reason!)
+                    .Select(g => new { Reason = g.Key, Count = g.Count() })
+                    .ToListAsync(cancellationToken);
+                count.Reasons = SkipReason.All
+                    .Select(r => new CandidateReasonCount
+                    {
+                        Reason = r,
+                        Label = SkipReason.Label(r),
+                        Count = byReason.FirstOrDefault(b => b.Reason == r)?.Count ?? 0,
+                    })
+                    .Where(r => r.Count > 0)
+                    .ToList();
+            }
+
+            return ServiceResult<CandidateCount>.Ok(count);
+        }
+
+        public Task<List<CandidateCampaignOption>> GetCampaignsAsync(CancellationToken cancellationToken = default) =>
+            _db.Campaigns.AsNoTracking()
+                .OrderByDescending(c => c.CreatedDate)
+                .Take(MaxCampaignOptions)
+                .Select(c => new CandidateCampaignOption { Id = c.CampaignId, Name = c.CampaignName, Channel = c.Channel })
+                .ToListAsync(cancellationToken);
+
+        // ------------------------------------------------------------------ download
+
+        public async Task<ServiceResult<bool>> CheckExportAsync(CandidateSearchQuery query, CancellationToken cancellationToken = default)
+        {
+            if (CandidateStatus.Check(query) is { } problem)
+            {
+                return ServiceResult<bool>.Fail(problem);
+            }
+
+            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
+            Filter filter = await ReadFilterAsync(query, cancellationToken);
+
+            // Counts no further than one past the limit.
+            bool tooLong = filter.Status is CandidateStatus.NotContacted or null
+                ? await People(filter).Take(MaxExportRows + 1).CountAsync(cancellationToken) > MaxExportRows
+                : await Entries(filter).Take(MaxExportRows + 1).CountAsync(cancellationToken) > MaxExportRows;
+            return tooLong
+                ? ServiceResult<bool>.Fail("This list has more than 2 lakh rows. Choose a state, a campaign or shorter dates, and download it in parts.")
+                : ServiceResult<bool>.Ok(true);
+        }
+
+        public async Task<int> WriteCsvAsync(CandidateSearchQuery query, TextWriter writer, CancellationToken cancellationToken = default)
+        {
+            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
+            Filter filter = await ReadFilterAsync(query, cancellationToken);
+            await writer.WriteLineAsync("ReferenceId,State,Status,Campaign,Channel,Reason,Detail,DateIst".AsMemory(), cancellationToken);
+
+            // The search runs once; the reference IDs alone are small. The details follow a slice at a time.
+            int written = 0;
+            List<string> people = await People(filter).OrderBy(r => r).Take(MaxExportRows).ToListAsync(cancellationToken);
+            foreach (string[] slice in people.Chunk(ExportSlice))
+            {
+                foreach (CandidateRow row in await LoadRowsAsync(filter, slice.ToList(), cancellationToken))
+                {
+                    if (row.Entries.Count == 0)
+                    {
+                        await WriteLineAsync(row, null);
+                    }
+
+                    foreach (CandidateEntry entry in row.Entries)
+                    {
+                        await WriteLineAsync(row, entry);
+                    }
+                }
+            }
+
+            await writer.FlushAsync(cancellationToken);
+            return written;
+
+            async Task WriteLineAsync(CandidateRow row, CandidateEntry? entry)
+            {
+                string when = entry?.When is { } at ? (at + IstOffset).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : string.Empty;
+                await writer.WriteLineAsync(string.Join(',',
+                    Cell(row.ReferenceId), Cell(row.State), Cell(entry?.StatusLabel ?? "Not contacted yet"), Cell(entry?.Campaign),
+                    Cell(entry?.Channel), Cell(entry?.Reason), Cell(entry?.Detail), Cell(when)).AsMemory(), cancellationToken);
+                written++;
+            }
+        }
+
+        // ------------------------------------------------------------------ the filters as queries
+
+        /// <summary>The checked filters, with the days as UTC times and the state as NSDC spells it.</summary>
+        private sealed record Filter(
+            string? Status, string? Reason, int? StateId, StateSpellings? State, int? CampaignId, DateTime? From, DateTime? Before, string? Search);
+
+        /// <summary>
+        /// How the NSDC rows write one state, and which values mean "no state" (the training centre's state then counts).
+        /// </summary>
+        private sealed record StateSpellings(List<string> Names, List<string> Blanks);
+
+        private async Task<Filter> ReadFilterAsync(CandidateSearchQuery q, CancellationToken cancellationToken) => new(
+            q.Status, q.Reason, q.StateId,
+            q.StateId is { } id && q.Status != CandidateStatus.Skipped ? await SpellingsOfAsync(id, cancellationToken) : null,
+            q.CampaignId, IndianMidnight(q.From), IndianMidnight(q.To?.AddDays(1)), q.Search);
+
+        /// <summary>Different reference IDs that match.</summary>
+        private IQueryable<string> People(Filter f) => f.Status switch
+        {
+            CandidateStatus.NotContacted => NotContacted(f).Select(c => c.CandidateId).Distinct(),
+            // Looking someone up: anyone we know, whether or not a campaign has reached them.
+            null => Entries(f).Select(h => h.ReferenceId).Union(Candidates(f).Select(c => c.CandidateId)),
+            _ => Entries(f).Select(h => h.ReferenceId).Distinct(),
+        };
+
+        private IQueryable<Hit> Entries(Filter f) => f.Status switch
+        {
+            CandidateStatus.Skipped => Skipped(f),
+            CandidateStatus.SmsSent => Contacted(f, smsOnly: true),
+            CandidateStatus.Responded => Responded(f),
+            CandidateStatus.NotResponded => NotResponded(f),
+            null => Contacted(f, smsOnly: false).Concat(Responded(f)).Concat(Skipped(f)),
+            _ => throw new InvalidOperationException($"'{f.Status}' has no entries."),
+        };
+
+        private async Task<int> CountEntriesAsync(Filter f, int people, CancellationToken cancellationToken) =>
+            f.Status is CandidateStatus.NotContacted ? people : await Entries(f).CountAsync(cancellationToken);
+
+        private IQueryable<Hit> Skipped(Filter f)
+        {
+            IQueryable<CampaignSkip> rows = CampaignSkipService.StillSkipped(_db);
+            if (f.CampaignId is { } campaignId) rows = rows.Where(s => s.CampaignId == campaignId);
+            if (f.StateId is { } stateId) rows = rows.Where(s => s.StateId == stateId);
+            if (f.Reason is { } reason) rows = rows.Where(s => s.Reason == reason);
+            if (f.From is { } from) rows = rows.Where(s => s.SkippedAt >= from);
+            if (f.Before is { } before) rows = rows.Where(s => s.SkippedAt < before);
+            if (f.Search is { } start) rows = rows.Where(s => s.ReferenceId.StartsWith(start));
+
+            return rows.Select(s => new Hit
+            {
+                ReferenceId = s.ReferenceId, Status = CandidateStatus.Skipped, CampaignId = s.CampaignId, When = s.SkippedAt,
+                Reason = s.Reason, Detail = s.Detail, StateId = s.StateId,
+            });
+        }
+
+        private IQueryable<CampaignRecipient> Sent(Filter f)
+        {
+            IQueryable<CampaignRecipient> rows = _db.CampaignRecipients.AsNoTracking().Where(r => r.SentDate != null);
+            if (f.CampaignId is { } campaignId) rows = rows.Where(r => r.CampaignId == campaignId);
+            if (f.From is { } from) rows = rows.Where(r => r.SentDate >= from);
+            if (f.Before is { } before) rows = rows.Where(r => r.SentDate < before);
+            if (f.Search is { } start) rows = rows.Where(r => r.ReferenceId.StartsWith(start));
+            if (f.State is { } state)
+            {
+                IQueryable<NsdcCandidate> inState = InState(_db.NsdcCandidates.AsNoTracking(), state);
+                rows = rows.Where(r => inState.Any(c => c.CandidateId == r.ReferenceId));
+            }
+
+            return rows;
+        }
+
+        private IQueryable<Hit> Contacted(Filter f, bool smsOnly)
+        {
+            IQueryable<CampaignRecipient> rows = Sent(f);
+            if (smsOnly)
+            {
+                rows = rows.Where(r => _db.Campaigns.Any(c => c.CampaignId == r.CampaignId && c.Channel == CampaignChannel.Sms));
+            }
+
+            return rows.Select(r => new Hit
+            {
+                ReferenceId = r.ReferenceId, Status = CandidateStatus.SmsSent, CampaignId = r.CampaignId, When = r.SentDate,
+                Reason = null, Detail = null, StateId = null,
+            });
+        }
+
+        /// <summary>Completed forms, as everywhere else: not the ones that ended early (wrong person, training not confirmed).</summary>
+        private IQueryable<FormResponse> Completed() =>
+            _db.FormResponses.AsNoTracking().Where(a => a.Disposition == null || a.Disposition == ResponseDisposition.Completed);
+
+        private IQueryable<Hit> Responded(Filter f)
+        {
+            IQueryable<FormResponse> rows = Completed()
+                .Where(a => _db.CampaignRecipients.Any(r => r.CampaignId == a.CampaignId && r.ReferenceId == a.ReferenceId));
+            if (f.CampaignId is { } campaignId) rows = rows.Where(a => a.CampaignId == campaignId);
+            if (f.From is { } from) rows = rows.Where(a => a.SubmittedDate >= from);
+            if (f.Before is { } before) rows = rows.Where(a => a.SubmittedDate < before);
+            if (f.Search is { } start) rows = rows.Where(a => a.ReferenceId.StartsWith(start));
+            if (f.State is { } state)
+            {
+                IQueryable<NsdcCandidate> inState = InState(_db.NsdcCandidates.AsNoTracking(), state);
+                rows = rows.Where(a => inState.Any(c => c.CandidateId == a.ReferenceId));
+            }
+
+            return rows.Select(a => new Hit
+            {
+                ReferenceId = a.ReferenceId, Status = CandidateStatus.Responded, CampaignId = a.CampaignId, When = a.SubmittedDate,
+                Reason = null, Detail = null, StateId = null,
+            });
+        }
+
+        /// <summary>Contacted, and no completed form: in the chosen campaign, or in any when none is chosen.</summary>
+        private IQueryable<Hit> NotResponded(Filter f)
+        {
+            IQueryable<FormResponse> answers = Completed();
+            if (f.CampaignId is { } campaignId) answers = answers.Where(a => a.CampaignId == campaignId);
+
+            return Sent(f)
+                .Where(r => !answers.Any(a => a.ReferenceId == r.ReferenceId))
+                .Select(r => new Hit
+                {
+                    ReferenceId = r.ReferenceId, Status = CandidateStatus.NotResponded, CampaignId = r.CampaignId, When = r.SentDate,
+                    Reason = null, Detail = null, StateId = null,
+                });
+        }
+
+        /// <summary>People NSDC still returns, narrowed by state and reference ID.</summary>
+        private IQueryable<NsdcCandidate> Candidates(Filter f)
+        {
+            IQueryable<NsdcCandidate> rows = _db.NsdcCandidates.AsNoTracking().Where(c => !c.IsMissing);
+            if (f.State is { } state) rows = InState(rows, state);
+            if (f.Search is { } start) rows = rows.Where(c => c.CandidateId.StartsWith(start));
+            return rows;
+        }
+
+        private IQueryable<NsdcCandidate> NotContacted(Filter f)
+        {
+            IQueryable<CampaignRecipient> reached = _db.CampaignRecipients.AsNoTracking().Where(r => r.SentDate != null || r.FormSubmitted);
+            if (f.CampaignId is { } campaignId) reached = reached.Where(r => r.CampaignId == campaignId);
+            return Candidates(f).Where(c => !reached.Any(r => r.ReferenceId == c.CandidateId));
+        }
+
+        private static IQueryable<NsdcCandidate> InState(IQueryable<NsdcCandidate> rows, StateSpellings state)
+        {
+            List<string> names = state.Names;
+            List<string> blanks = state.Blanks;
+            return rows.Where(c => names.Contains(c.CanState!)
+                || ((c.CanState == null || blanks.Contains(c.CanState)) && names.Contains(c.TcState!)));
+        }
+
+        // ------------------------------------------------------------------ rows
+
+        /// <summary>The rows of these people, in the order given: their matching entries and their state.</summary>
+        private async Task<List<CandidateRow>> LoadRowsAsync(Filter f, List<string> references, CancellationToken cancellationToken)
+        {
+            if (references.Count == 0)
+            {
+                return new List<CandidateRow>();
+            }
+
+            // EF.Parameter sends the whole list as one parameter, however long it is.
+            List<Hit> hits = f.Status == CandidateStatus.NotContacted
+                ? new List<Hit>()
+                : await Entries(f).Where(h => EF.Parameter(references).Contains(h.ReferenceId)).ToListAsync(cancellationToken);
+            ILookup<string, Hit> byPerson = hits.ToLookup(h => h.ReferenceId, StringComparer.OrdinalIgnoreCase);
+
+            List<int> campaignIds = hits.Select(h => h.CampaignId).Distinct().ToList();
+            var campaigns = (await _db.Campaigns.AsNoTracking()
+                    .Where(c => campaignIds.Contains(c.CampaignId))
+                    .Select(c => new { c.CampaignId, c.CampaignName, c.Channel })
+                    .ToListAsync(cancellationToken))
+                .ToDictionary(c => c.CampaignId);
+
+            IReadOnlyDictionary<string, int> stateIds = await _states.GetStateIdMapAsync(cancellationToken);
+            Dictionary<string, (string Name, int Id)> stateIndex = CandidateValues.StateIndex(stateIds);
+            Dictionary<int, string> stateNames = stateIds.ToDictionary(s => s.Value, s => s.Key);
+            var states = (await _db.NsdcCandidates.AsNoTracking()
+                    .Where(c => EF.Parameter(references).Contains(c.CandidateId))
+                    .Select(c => new { c.CandidateId, c.Id, c.IsMissing, c.CanState, c.TcState })
+                    .ToListAsync(cancellationToken))
+                .GroupBy(c => c.CandidateId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.OrderBy(c => c.IsMissing).ThenByDescending(c => c.Id)
+                        .Select(c => CandidateValues.Clean(c.CanState) ?? CandidateValues.Clean(c.TcState))
+                        .FirstOrDefault(s => s is not null),
+                    StringComparer.OrdinalIgnoreCase);
+
+            return references.Select(reference =>
+            {
+                List<Hit> own = byPerson[reference].OrderByDescending(h => h.When).ThenByDescending(h => h.CampaignId).ToList();
+                string? raw = states.GetValueOrDefault(reference);
+                string? skipState = own.FirstOrDefault(h => h.StateId is not null)?.StateId is { } id ? stateNames.GetValueOrDefault(id) : null;
+                return new CandidateRow
+                {
+                    ReferenceId = reference,
+                    // With a state filter on skips, the state stored with the skip is the one that matched.
+                    State = f.StateId is not null && skipState is not null
+                        ? skipState
+                        : CandidateValues.MatchState(stateIndex, raw)?.Name ?? raw ?? skipState,
+                    Entries = own.Select(h =>
+                    {
+                        var campaign = campaigns.GetValueOrDefault(h.CampaignId);
+                        return new CandidateEntry
+                        {
+                            Status = h.Status,
+                            StatusLabel = h.Status switch
+                            {
+                                CandidateStatus.Skipped => "Skipped",
+                                CandidateStatus.Responded => "Responded",
+                                CandidateStatus.NotResponded => "Not responded",
+                                _ => CandidateStatus.ContactLabel(campaign?.Channel),
+                            },
+                            CampaignId = h.CampaignId,
+                            Campaign = campaign?.CampaignName ?? $"Campaign {h.CampaignId}",
+                            Channel = campaign?.Channel ?? string.Empty,
+                            Reason = h.Reason is null ? null : SkipReason.Label(h.Reason),
+                            Detail = h.Detail,
+                            When = h.When is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+                        };
+                    }).ToList(),
+                };
+            }).ToList();
+        }
+
+        /// <summary>
+        /// The spellings of a state in the NSDC rows ("ORISSA", "Odisha"), found from the values really there, so the
+        /// database can compare plain text. The list of values is kept for an hour.
+        /// </summary>
+        private async Task<StateSpellings> SpellingsOfAsync(int stateId, CancellationToken cancellationToken)
+        {
+            List<string> values = (await _cache.GetOrCreateAsync(StateSpellingsKey, async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1);
+                return await _db.NsdcCandidates.AsNoTracking()
+                    .Where(c => c.CanState != null)
+                    .Select(c => c.CanState!)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+            }))!;
+
+            IReadOnlyDictionary<string, int> stateIds = await _states.GetStateIdMapAsync(cancellationToken);
+            Dictionary<string, (string Name, int Id)> index = CandidateValues.StateIndex(stateIds);
+            List<string> names = values.Where(v => CandidateValues.MatchState(index, v)?.Id == stateId)
+                .Concat(stateIds.Where(s => s.Value == stateId).Select(s => s.Key))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return new StateSpellings(names, values.Where(v => CandidateValues.Clean(v) is null).ToList());
+        }
+
+        /// <summary>Midnight in India at the start of a day, as UTC.</summary>
+        private static DateTime? IndianMidnight(DateOnly? day) =>
+            day is { } d ? DateTime.SpecifyKind(d.ToDateTime(TimeOnly.MinValue) - IstOffset, DateTimeKind.Utc) : null;
+
+        /// <summary>One CSV value; a leading = + - @ is made harmless for spreadsheet programs.</summary>
+        public static string Cell(string? value)
+        {
+            string v = value ?? string.Empty;
+            if (v.Length > 0 && "=+-@\t\r".Contains(v[0]))
+            {
+                v = "'" + v;
+            }
+
+            return "\"" + v.Replace("\"", "\"\"") + "\"";
+        }
+    }
+}
