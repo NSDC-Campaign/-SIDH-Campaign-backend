@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace SIDH_Api.Helpers
 {
     /// <summary>
@@ -212,5 +214,28 @@ namespace SIDH_Api.Helpers
 
         private static IEnumerable<string> Split(string? value) =>
             (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        // ------------------------------------------------------------------ people's histories
+
+        /// <summary>The outcome of one campaign for one person is the sum of these.</summary>
+        public const int RespondedFlag = 1;
+        public const int InitiatedFlag = 2;
+        public const int ReachedFlag = 4;
+
+        /// <summary>One campaign in a person's history.</summary>
+        public readonly record struct HistoryEntry(int CampaignId, bool Responded, bool Initiated, bool Reached);
+
+        /// <summary>Reads "12:3,15:2" (campaign id, then the outcome flags added up), as the people query writes it.</summary>
+        public static IEnumerable<HistoryEntry> ParseHistory(string history)
+        {
+            foreach (string part in history.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int colon = part.IndexOf(':');
+                int campaignId = int.Parse(part.AsSpan(0, colon), NumberStyles.None, CultureInfo.InvariantCulture);
+                int flags = int.Parse(part.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture);
+                yield return new HistoryEntry(
+                    campaignId, (flags & RespondedFlag) != 0, (flags & InitiatedFlag) != 0, (flags & ReachedFlag) != 0);
+            }
+        }
     }
 }
