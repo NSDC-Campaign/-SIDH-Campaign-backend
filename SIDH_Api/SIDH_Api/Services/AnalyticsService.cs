@@ -22,9 +22,8 @@ namespace SIDH_Api.Services
     /// includes every campaign aimed at a chosen state.
     ///
     /// Two kinds of work, chosen for speed at lakhs of recipients:
-    ///  - People: one set-based query works out, per recipient, whether they were contacted, reached and responded, and
-    ///    puts people with the same history (same campaigns, same outcome in each) into one group. Only the groups and
-    ///    their sizes come back, never a row per person: at 16 lakh recipients that ran the server out of memory.
+    ///  - People: one set-based query works out, per recipient, whether they were contacted, reached and responded.
+    ///    Only those small rows come back (no names or numbers), and the unique counts are made here.
     ///  - Communications: one set-based query counts messages and calls by channel, status, day and hour; only the
     ///    groups come back.
     /// </summary>
@@ -38,12 +37,6 @@ namespace SIDH_Api.Services
         /// <summary>The per-state key for people in campaigns aimed at several states, or none. Real state ids start at 1.</summary>
         private const int NoState = 0;
 
-        /// <summary>
-        /// Seconds one query of this page may take. The default of 30 is short for lakhs of recipients on a small Azure
-        /// database; Azure itself ends the whole request at about 230.
-        /// </summary>
-        private const int QueryTimeoutSeconds = 90;
-
         private readonly SidhContext _db;
         private readonly ICampaignSkipService? _skips;
         private readonly ILogger<AnalyticsService>? _logger;
@@ -55,11 +48,8 @@ namespace SIDH_Api.Services
             _logger = logger;
         }
 
-        /// <summary>
-        /// What happened in one campaign to a group of people with the same history. A group in several campaigns has one
-        /// fact per campaign with the same <paramref name="Group"/> number, so its people are counted once.
-        /// </summary>
-        private sealed record Fact(int CampaignId, int Group, long People, string CampaignChannel, int StateId, bool Responded, bool Initiated, bool Reached);
+        /// <summary>One recipient of one campaign and what happened to them.</summary>
+        private sealed record Fact(int CampaignId, string ReferenceId, string CampaignChannel, int StateId, bool Responded, bool Initiated, bool Reached);
 
         /// <summary>Communications grouped by channel, status and (optionally) Indian day and hour.</summary>
         private sealed class AttemptBucket
@@ -77,8 +67,6 @@ namespace SIDH_Api.Services
 
         public async Task<ServiceResult<AnalyticsDashboardResponse>> GetDashboardAsync(Filter filter, CancellationToken cancellationToken = default)
         {
-            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
-
             var response = new AnalyticsDashboardResponse
             {
                 From = filter.From?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -286,31 +274,20 @@ namespace SIDH_Api.Services
         /// <summary>A person's state: their campaign's, when it is aimed at exactly one state.</summary>
         private static int StateOf(CampaignInfo campaign) => campaign.StateIds.Count == 1 ? campaign.StateIds[0] : NoState;
 
-        private static long Distinct(IEnumerable<Fact> facts)
-        {
-            var seen = new HashSet<int>();
-            long people = 0;
-            foreach (Fact f in facts)
-            {
-                if (seen.Add(f.Group)) people += f.People;
-            }
-
-            return people;
-        }
+        private static long Distinct(IEnumerable<Fact> facts) =>
+            facts.Select(f => f.ReferenceId).Distinct(StringComparer.OrdinalIgnoreCase).LongCount();
 
         private static Unique Count(IEnumerable<Fact> facts)
         {
-            var targeted = new HashSet<int>();
-            var responded = new HashSet<int>();
-            long targetedPeople = 0;
-            long respondedPeople = 0;
+            var targeted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var responded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (Fact f in facts)
             {
-                if (targeted.Add(f.Group)) targetedPeople += f.People;
-                if (f.Responded && responded.Add(f.Group)) respondedPeople += f.People;
+                targeted.Add(f.ReferenceId);
+                if (f.Responded) responded.Add(f.ReferenceId);
             }
 
-            return new Unique(targetedPeople, respondedPeople);
+            return new Unique(targeted.Count, responded.Count);
         }
 
         // ------------------------------------------------------------------ the two heavy reads
@@ -333,11 +310,14 @@ namespace SIDH_Api.Services
         private static SqlParameter IdsParameter(IEnumerable<int> ids) =>
             new("@ids", SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(ids) };
 
-        /// <summary>People with the same history, as the SQL returns them (see <see cref="AnalyticsRules.ParseHistory"/>).</summary>
-        private sealed class HistoryRow
+        /// <summary>One row per recipient, as the SQL returns it.</summary>
+        private sealed class FactRow
         {
-            public string History { get; set; } = string.Empty;
-            public long People { get; set; }
+            public int CampaignId { get; set; }
+            public string ReferenceId { get; set; } = string.Empty;
+            public bool Responded { get; set; }
+            public bool Initiated { get; set; }
+            public bool Reached { get; set; }
         }
 
         /// <summary>Every recipient of the campaigns, with their state (see <see cref="StateOf"/>) and what happened to them.</summary>
@@ -350,7 +330,6 @@ namespace SIDH_Api.Services
 
             // One row per recipient: everything known about that person in that campaign, from every table, grouped once.
             // Rows from the response and log tables only count for someone who is actually a recipient (IsRecipient).
-            // Then one history text per person ("12:3,15:2": campaign id and outcome), and the people counted by history.
             string sql = $"""
                 WITH {IdsCte},
                 ev AS (
@@ -382,35 +361,25 @@ namespace SIDH_Api.Services
                     SELECT CampaignId, ReferenceId, 0, 1,
                            CASE WHEN Answered = 1 OR CallStatus IN (N'{IvrsCallStatus.Completed}', N'Answered') THEN 1 ELSE 0 END, 0
                     FROM dbo.DialerCalls WHERE CampaignId IN (SELECT CampaignId FROM ids)
-                ),
-                facts AS (
-                    SELECT ReferenceId, CampaignId,
-                           {RespondedFlag} * MAX(Responded) + {InitiatedFlag} * MAX(Init) + {ReachedFlag} * MAX(Reached) AS Outcome
-                    FROM ev
-                    GROUP BY ReferenceId, CampaignId
-                    HAVING MAX(IsRecipient) = 1
-                ),
-                people AS (
-                    SELECT STRING_AGG(CAST(CONCAT(CampaignId, N':', Outcome) AS NVARCHAR(MAX)), N',') WITHIN GROUP (ORDER BY CampaignId) AS History
-                    FROM facts
-                    GROUP BY ReferenceId
                 )
-                SELECT History, COUNT_BIG(*) AS People
-                FROM people
-                GROUP BY History
+                SELECT CampaignId, ReferenceId,
+                       CAST(MAX(Responded) AS BIT) AS Responded, CAST(MAX(Init) AS BIT) AS Initiated, CAST(MAX(Reached) AS BIT) AS Reached
+                FROM ev
+                GROUP BY CampaignId, ReferenceId
+                HAVING MAX(IsRecipient) = 1
                 OPTION (RECOMPILE, MAX_GRANT_PERCENT = 10)
                 """;
 
-            List<HistoryRow> rows = await _db.Database
-                .SqlQueryRaw<HistoryRow>(sql, IdsParameter(campaigns.Select(c => c.Id)))
+            List<FactRow> rows = await _db.Database
+                .SqlQueryRaw<FactRow>(sql, IdsParameter(campaigns.Select(c => c.Id)))
                 .ToListAsync(cancellationToken);
 
             Dictionary<int, CampaignInfo> byId = campaigns.ToDictionary(c => c.Id);
-            return rows.SelectMany((row, group) => ParseHistory(row.History).Select(h =>
+            return rows.Select(r =>
             {
-                CampaignInfo c = byId[h.CampaignId];
-                return new Fact(h.CampaignId, group, row.People, c.Channel, StateOf(c), h.Responded, h.Initiated, h.Reached);
-            })).ToList();
+                CampaignInfo c = byId[r.CampaignId];
+                return new Fact(r.CampaignId, r.ReferenceId, c.Channel, StateOf(c), r.Responded, r.Initiated, r.Reached);
+            }).ToList();
         }
 
         /// <summary>Messages and calls as the SQL returns them, grouped.</summary>

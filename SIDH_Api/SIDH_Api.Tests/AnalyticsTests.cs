@@ -160,20 +160,6 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
-        public void A_persons_history_is_read_back_campaign_by_campaign()
-        {
-            Assert.Equal(
-                new[]
-                {
-                    new AnalyticsRules.HistoryEntry(12, Responded: true, Initiated: true, Reached: false),
-                    new AnalyticsRules.HistoryEntry(15, Responded: false, Initiated: false, Reached: false),
-                    new AnalyticsRules.HistoryEntry(1048, Responded: true, Initiated: true, Reached: true),
-                },
-                AnalyticsRules.ParseHistory("12:3,15:0,1048:7"));
-            Assert.Empty(AnalyticsRules.ParseHistory(""));
-        }
-
-        [Fact]
         public void The_dashboard_needs_the_reporting_policy()
         {
             Assert.True(RoleAccessConvention.Table.TryGetValue("Analytics", out var access));
