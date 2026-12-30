@@ -18,7 +18,6 @@ using SIDH_Api.Services;
 using SIDH_Api.Services.Providers.Sms;
 using SIDH_Api.Services.Providers.WhatsApp;
 using SIDH_Api.Services.Providers.Ivrs;
-using SIDH_Api.Services.Providers.Msg91;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -159,9 +158,7 @@ builder.Services.AddScoped<IDialerCampaignDirectory, SmartfloDialerCampaigns>();
 builder.Services.AddScoped<IDialerClient>(sp => sp.GetRequiredService<SmartfloDialerClient>());
 builder.Services.AddScoped<ISmartfloCallEventService, SmartfloCallEventService>();
 
-// MSG91: one AuthKey backs both the SMS (Flow API) and WhatsApp (Business API)
-// providers, which call MSG91 over HttpClient (IHttpClientFactory).
-builder.Services.Configure<Msg91Settings>(builder.Configuration.GetSection("Msg91"));
+// IHttpClientFactory, for the gateways that call their API over HTTP.
 builder.Services.AddHttpClient();
 
 // SMS module: provider abstraction (register one ISmsProvider per gateway),
@@ -169,7 +166,6 @@ builder.Services.AddHttpClient();
 builder.Services.Configure<SmsGatewaySettings>(builder.Configuration.GetSection("Sms"));
 builder.Services.Configure<TwilioSettings>(builder.Configuration.GetSection("Twilio"));
 builder.Services.AddScoped<ISmsProvider, DefaultSmsProvider>();
-builder.Services.AddScoped<ISmsProvider, Msg91SmsProvider>();
 builder.Services.AddScoped<ISmsProvider, TwilioSmsProvider>();
 // Tata Tele Omni SMS (DLT templates by name). Key and webhook secret: App Service settings TataSms__ApiKey and
 // TataSms__WebhookSecret (Key Vault references), never appsettings.json.
@@ -191,7 +187,6 @@ builder.Services.AddScoped<ISmsService, SmsService>();
 builder.Services.Configure<WhatsAppGatewaySettings>(builder.Configuration.GetSection("WhatsApp"));
 builder.Services.Configure<MetaWhatsAppSettings>(builder.Configuration.GetSection("MetaWhatsApp"));
 builder.Services.AddScoped<IWhatsAppProvider, DefaultWhatsAppProvider>();
-builder.Services.AddScoped<IWhatsAppProvider, Msg91WhatsAppProvider>();
 builder.Services.AddScoped<IWhatsAppProvider, MetaWhatsAppProvider>();
 // Tata Tele Omni WhatsApp (approved templates by name). Token and webhook secret: App Service settings
 // TataWhatsApp__ApiKey and TataWhatsApp__WebhookSecret (Key Vault references), never appsettings.json.

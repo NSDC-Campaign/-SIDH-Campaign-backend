@@ -24,7 +24,7 @@ namespace SIDH_Api.Tests
         public static IEnumerable<object[]> SendPaths() => new[]
         {
             new object[] { typeof(CampaignAudienceService) },     // dialer push, WhatsApp execution, audience preview
-            new object[] { typeof(CampaignExecutionService) },    // SMS / IVRS execution, form links
+            new object[] { typeof(CampaignExecutionService) },    // SMS / IVRS execution
             new object[] { typeof(SmsService) },                  // single, bulk and retry SMS
             new object[] { typeof(WhatsAppService) },             // single send, retry, bulk retry
             new object[] { typeof(IvrsService) },                 // call campaigns and retries

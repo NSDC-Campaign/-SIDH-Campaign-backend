@@ -85,21 +85,5 @@ namespace SIDH_Api.Services.Providers.Sms
                 DeliveredDate = DateTime.UtcNow,
             });
         }
-
-        public Task<SmsProviderTemplateResult> CreateTemplateAsync(
-            SmsProviderTemplateDraft draft,
-            CommunicationProvider? configuration,
-            CancellationToken cancellationToken = default)
-        {
-            // Real implementation: POST the DLT template content to the vendor's
-            // add-template API and capture the returned template id. The simulator
-            // returns a synthetic id so the pipeline is exercisable without a live account.
-            string templateId = Guid.NewGuid().ToString("N");
-            _logger.LogInformation(
-                "Simulated SMS template registration ({Template}) via provider {Provider}; template id {TemplateId}.",
-                draft.Name, configuration?.ProviderName ?? Name, templateId);
-
-            return Task.FromResult(SmsProviderTemplateResult.Accepted(templateId, "APPROVED"));
-        }
     }
 }

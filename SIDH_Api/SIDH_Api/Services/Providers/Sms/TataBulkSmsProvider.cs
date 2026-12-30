@@ -314,11 +314,6 @@ namespace SIDH_Api.Services.Providers.Sms
             string providerMessageId, CommunicationProvider? configuration, CancellationToken cancellationToken = default) =>
             Task.FromResult(new SmsProviderStatusResult { Status = SmsStatus.Sent });
 
-        public Task<SmsProviderTemplateResult> CreateTemplateAsync(
-            SmsProviderTemplateDraft draft, CommunicationProvider? configuration, CancellationToken cancellationToken = default) =>
-            Task.FromResult(SmsProviderTemplateResult.Rejected(
-                "Add and approve the template on the Tata Tele portal, then enter its DLT template ID on the template's language."));
-
         // ------------------------------------------------------------------ calls
 
         /// <summary>The connection broke or the time ran out after the request may have reached Tata Tele.</summary>

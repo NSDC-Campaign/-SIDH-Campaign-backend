@@ -211,17 +211,6 @@ namespace SIDH_Api.Tests
         public void Numbers_are_sent_with_the_country_code(string input, string? expected) =>
             Assert.Equal(expected, TataSmsProvider.ToInternational(input, "91"));
 
-        [Fact]
-        public async Task Templates_cannot_be_registered_through_the_API()
-        {
-            var (provider, _) = Build(_ => Json("{}"));
-
-            SmsProviderTemplateResult result = await provider.CreateTemplateAsync(new SmsProviderTemplateDraft { Name = "x", Content = "y" }, null, TestContext.Current.CancellationToken);
-
-            Assert.False(result.Success);
-            Assert.Contains("Template Manager", result.ErrorMessage);
-        }
-
         // ------------------------------------------------------------------ variable order
 
         [Fact]

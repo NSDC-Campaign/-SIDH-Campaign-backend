@@ -254,7 +254,6 @@ namespace SIDH_Api.Helpers
             "States",          // reference data every screen needs
             "Tracking",        // candidate-facing, authorised by the link token
             "MetaWebhook",     // provider callbacks, authorised by their own secret or signature
-            "Msg91Webhook",
             "SmartfloWebhook",  // call events from the Smartflo dialer, authorised by a shared secret
             "TataSmsWebhook",   // SMS delivery callbacks from Tata Tele, authorised by a shared secret
             "TataWhatsAppWebhook", // WhatsApp status callbacks and replies from Tata Tele, authorised by a shared secret

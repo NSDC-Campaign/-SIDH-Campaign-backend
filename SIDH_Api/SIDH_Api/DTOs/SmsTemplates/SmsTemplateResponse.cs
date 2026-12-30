@@ -11,20 +11,11 @@ namespace SIDH_Api.DTOs.SmsTemplates
 
         public DateTime CreatedDate { get; set; }
 
-        /// <summary>MSG91 template (flow) id used when sending; null until registered.</summary>
-        public string? Msg91TemplateId { get; set; }
-
         /// <summary>DLT-approved template id supplied at registration.</summary>
         public string? DltTemplateId { get; set; }
 
         /// <summary>Registered DLT sender / header id.</summary>
         public string? SenderId { get; set; }
-
-        /// <summary>MSG91 review status, e.g. "PENDING", "APPROVED".</summary>
-        public string? Msg91Status { get; set; }
-
-        /// <summary>True once the template has an MSG91 template id and can be sent dynamically.</summary>
-        public bool IsRegisteredWithProvider => !string.IsNullOrWhiteSpace(Msg91TemplateId);
 
         public List<SmsTemplateLanguageDto> Languages { get; set; } = new();
     }

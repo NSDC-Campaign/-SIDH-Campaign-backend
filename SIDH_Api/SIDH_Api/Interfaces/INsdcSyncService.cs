@@ -2,6 +2,21 @@ using SIDH_Api.DTOs.Nsdc;
 
 namespace SIDH_Api.Interfaces
 {
+    /// <summary>What "Stop sync" did.</summary>
+    public enum NsdcStopResult
+    {
+        /// <summary>It was still waiting, and now never starts.</summary>
+        Stopped,
+
+        /// <summary>It is running, and stops within seconds, after the save under way.</summary>
+        Stopping,
+
+        AlreadyStopping,
+
+        /// <summary>It has already ended, or there is no such run.</summary>
+        NotRunning,
+    }
+
     public interface INsdcSyncService
     {
         /// <summary>
@@ -14,6 +29,12 @@ namespace SIDH_Api.Interfaces
         Task<(int RunId, bool Queued)> RequestRunAsync(
             int? userId, IReadOnlyCollection<string>? states = null, DateOnly? fromDate = null, DateOnly? toDate = null,
             CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// "Stop sync": ends a waiting run at once, or asks a running one to stop. The app itself is not restarted. What was
+        /// saved is kept, and the next sync of the same kind continues from there.
+        /// </summary>
+        Task<NsdcStopResult> RequestStopAsync(int runId, int? userId, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// For the worker: ends runs that stopped part-way, then claims the next queued run, or starts the scheduled run

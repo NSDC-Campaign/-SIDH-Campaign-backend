@@ -8,7 +8,7 @@ public partial class NsdcSyncRun
 {
     public int Id { get; set; }
 
-    /// <summary>Queued, Running, Succeeded or Failed. See NsdcSyncStatus.</summary>
+    /// <summary>Queued, Running, Succeeded, Failed or Stopped. See NsdcSyncStatus.</summary>
     public string Status { get; set; } = null!;
 
     /// <summary>Schedule or Manual.</summary>

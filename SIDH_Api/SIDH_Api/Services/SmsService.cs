@@ -124,12 +124,9 @@ namespace SIDH_Api.Services
             // --- Provider abstraction: resolve the active (or requested) gateway.
             ResolvedSmsProvider resolved = await _providerResolver.ResolveAsync(request.ProviderId, cancellationToken);
 
-            // Dynamic templates: send through the campaign template's own registered
-            // MSG91 flow id when it has one (falls back to the provider's global flow).
             // Gateways that send templates by name (Tata Tele) need the template name and the values in order.
             ComposedTemplate? composed = await ComposeTemplateAsync(
                 campaign.CampaignId, campaign.SmsTemplateId, recipient.CampaignRecipientId, recipient.Token, candidate!, cancellationToken);
-            string? providerTemplateId = await ResolveProviderTemplateIdAsync(composed?.TemplateId ?? campaign.SmsTemplateId, cancellationToken);
 
             bool halted = false;
             bool maySent = false;
@@ -142,7 +139,6 @@ namespace SIDH_Api.Services
                         Message = request.Message,
                         ReferenceId = recipient.ReferenceId,
                         Token = recipient.Token,
-                        TemplateId = providerTemplateId,
                         ProviderTemplateName = composed?.ProviderTemplateName,
                         TemplateValues = composed?.Values,
                         TemplateText = composed?.Content,
@@ -482,7 +478,6 @@ namespace SIDH_Api.Services
                 : await ComposeTemplateAsync(log.CampaignId, log.Campaign?.SmsTemplateId, recipientId, log.Token, candidate!, cancellationToken);
 
             ResolvedSmsProvider resolved = await _providerResolver.ResolveAsync(cancellationToken: cancellationToken);
-            string? providerTemplateId = await ResolveProviderTemplateIdAsync(composed?.TemplateId ?? log.Campaign?.SmsTemplateId, cancellationToken);
 
             try
             {
@@ -494,7 +489,6 @@ namespace SIDH_Api.Services
                         Message = composed?.Text ?? "(resend)",
                         ReferenceId = log.ReferenceId,
                         Token = log.Token,
-                        TemplateId = providerTemplateId,
                         ProviderTemplateName = composed?.ProviderTemplateName,
                         TemplateValues = composed?.Values,
                         TemplateText = composed?.Content,
@@ -623,24 +617,6 @@ namespace SIDH_Api.Services
         // --------------------------------------------------------------- Helpers
 
         /// <summary>
-        /// The registered MSG91 template (flow) id for a campaign's SMS template, or
-        /// null when the campaign has no template or it isn't registered yet — in
-        /// which case the provider falls back to its globally configured flow.
-        /// </summary>
-        private async Task<string?> ResolveProviderTemplateIdAsync(int? smsTemplateId, CancellationToken cancellationToken)
-        {
-            if (smsTemplateId is not int templateId)
-            {
-                return null;
-            }
-
-            return await _db.SmsTemplateMasters.AsNoTracking()
-                .Where(t => t.TemplateId == templateId)
-                .Select(t => t.Msg91TemplateId)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-
-        /// <summary>
         /// Resolves the candidate's mobile number from SIDH by ReferenceId. On
         /// failure, marks the recipient as failed and returns a ready ServiceResult.
         /// </summary>
@@ -672,8 +648,7 @@ namespace SIDH_Api.Services
 
         /// <summary>One SMS composed from a campaign template for one candidate.</summary>
         private sealed record ComposedTemplate(
-            string Language, string Text, string? ProviderTemplateName, IReadOnlyList<string> Values, string Content, string? DltTemplateId,
-            int TemplateId);
+            string Language, string Text, string? ProviderTemplateName, IReadOnlyList<string> Values, string Content, string? DltTemplateId);
 
         /// <summary>
         /// Composes the SMS from the campaign's template in the recipient's language (English when that language has no
@@ -752,7 +727,7 @@ namespace SIDH_Api.Services
 
             return new ComposedTemplate(
                 variant.Language, _renderer.Render(variant.TemplateContent, values), variant.ProviderTemplateName, ordered,
-                variant.TemplateContent, variant.DltTemplateId, variant.TemplateId);
+                variant.TemplateContent, variant.DltTemplateId);
         }
 
         private static IQueryable<Smslog> ApplySort(IQueryable<Smslog> query, SmsLogQueryParameters p)

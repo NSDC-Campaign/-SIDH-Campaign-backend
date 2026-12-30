@@ -18,25 +18,6 @@ namespace SIDH_Api.DTOs.SmsTemplates
         public bool IsActive { get; set; } = true;
     }
 
-    /// <summary>Registers a local template with MSG91 (addTemplate) to obtain a sendable template id.</summary>
-    public class RegisterSmsTemplateRequest
-    {
-        /// <summary>Language variant whose content is submitted (defaults to "en").</summary>
-        [StringLength(20)]
-        public string? Language { get; set; }
-
-        /// <summary>Registered DLT sender / header id.</summary>
-        [StringLength(20)]
-        public string? SenderId { get; set; }
-
-        /// <summary>DLT-approved template id from the operator's DLT portal.</summary>
-        [StringLength(100)]
-        public string? DltTemplateId { get; set; }
-
-        /// <summary>Optional specific provider id; the active SMS provider is used when omitted.</summary>
-        public int? ProviderId { get; set; }
-    }
-
     /// <summary>Adds or updates one language variant of a template.</summary>
     public class UpsertSmsTemplateLanguageRequest
     {

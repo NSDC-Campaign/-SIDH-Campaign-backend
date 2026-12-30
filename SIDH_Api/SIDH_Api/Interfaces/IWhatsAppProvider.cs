@@ -4,7 +4,7 @@ using SIDH_Api.Services.Providers.WhatsApp;
 namespace SIDH_Api.Interfaces
 {
     /// <summary>
-    /// Abstraction over a WhatsApp Business gateway (MSG91, Meta Cloud API,
+    /// Abstraction over a WhatsApp Business gateway (Tata Tele, Meta Cloud API,
     /// Gupshup, …). Register one implementation per provider; the resolver selects
     /// the active one from CommunicationProviders by <see cref="Name"/>.
     /// </summary>

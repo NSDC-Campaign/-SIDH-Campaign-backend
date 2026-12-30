@@ -33,7 +33,6 @@ namespace SIDH_Api.Services
         private readonly ICampaignSkipService _skips;
         private readonly ITemplateRenderer _renderer;
         private readonly ICampaignRecipientService _recipients;
-        private readonly IFormLinkProtector _links;
         private readonly AppSettings _app;
         private readonly IAuditService _audit;
         private readonly ISuppressionService _suppressions;
@@ -55,7 +54,6 @@ namespace SIDH_Api.Services
             ICampaignSkipService skips,
             ITemplateRenderer renderer,
             ICampaignRecipientService recipients,
-            IFormLinkProtector links,
             IOptions<AppSettings> app,
             IAuditService audit,
             ISuppressionService suppressions,
@@ -76,7 +74,6 @@ namespace SIDH_Api.Services
             _skips = skips;
             _renderer = renderer;
             _recipients = recipients;
-            _links = links;
             _app = app.Value;
             _audit = audit;
             _suppressions = suppressions;
@@ -126,7 +123,7 @@ namespace SIDH_Api.Services
             {
                 // No template chosen: fall back to the gateway's default when it offers
                 // exactly one (Tata Tele reports only its configured template, so the
-                // operator never has to pick). Meta / MSG91 list many, so an explicit
+                // operator never has to pick). Meta lists many, so an explicit
                 // choice stays required there.
                 ServiceResult<IReadOnlyList<WhatsAppTemplateResponse>> templates =
                     await _whatsApp.GetTemplatesAsync(request.ProviderId, cancellationToken);
@@ -422,145 +419,6 @@ namespace SIDH_Api.Services
             }
 
             return new WhatsAppLanguagePlan { StateLanguages = stateLanguages, Approved = check.Approved, FixedLanguage = fixedLanguage };
-        }
-
-        public async Task<ServiceResult<IReadOnlyList<GeneratedFormLink>>> GenerateFormLinksAsync(
-            int campaignId, GenerateFormLinksRequest request, int userId, CancellationToken cancellationToken = default)
-        {
-            Campaign? campaign = await _db.Campaigns.AsNoTracking()
-                .FirstOrDefaultAsync(c => c.CampaignId == campaignId, cancellationToken);
-            if (campaign is null)
-            {
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(
-                    $"Campaign {campaignId} was not found.", StatusCodes.Status404NotFound);
-            }
-
-            if (campaign.FormId is null)
-            {
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(
-                    "This campaign has no form attached — a form link cannot be generated. Attach a form first (Edit campaign).",
-                    StatusCodes.Status400BadRequest);
-            }
-
-            // A link is a way of contacting the person, so it follows the same lawful-basis rule as a send.
-            if (CampaignBasis.RunBlockedReason(campaign.LawfulBasis, campaign.MessageClass, _rules.RequireLawfulBasis) is { } linkBlocked)
-            {
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(linkBlocked, StatusCodes.Status409Conflict);
-            }
-
-            string baseUrl = (_app.PublicBaseUrl ?? string.Empty).TrimEnd('/');
-            if (string.IsNullOrEmpty(baseUrl))
-            {
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(
-                    "App:PublicBaseUrl is not configured.", StatusCodes.Status500InternalServerError);
-            }
-
-            IReadOnlyList<SidhCandidate> allCandidates;
-            try
-            {
-                allCandidates = await _sidh.GetCandidatesAsync(cancellationToken);
-            }
-            catch (CandidatesLoadingException ex)
-            {
-                // Just after a restart the candidate list is still being read: say so rather than "could not reach SIDH".
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(ex.Message, StatusCodes.Status503ServiceUnavailable);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "SIDH candidate fetch failed while generating form links for campaign {CampaignId}.", campaignId);
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(
-                    "Could not reach SIDH to resolve candidates.", StatusCodes.Status502BadGateway);
-            }
-
-            // Restrict to the campaign's target states and languages, so a campaign scoped to (say) Haryana never mints
-            // links for candidates it cannot target. None configured = no restriction.
-            CampaignTargeting targeting = await CampaignTargeting.LoadAsync(_db, _states, campaignId, cancellationToken);
-            IEnumerable<SidhCandidate> query = allCandidates.Where(targeting.Matches);
-
-            if (request.ReferenceIds is { Count: > 0 })
-            {
-                var whitelist = request.ReferenceIds
-                    .Where(r => !string.IsNullOrWhiteSpace(r))
-                    .Select(r => r.Trim())
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                query = query.Where(c => whitelist.Contains(c.ReferenceId));
-            }
-
-            // A link is a way of contacting the person (it is sent to them), so people who asked not to be
-            // contacted on this campaign's channel get none.
-            HashSet<string> linkOptedOut = await _suppressions.GetSuppressedAsync(
-                SuppressionChannel.ForCampaign(campaign.Channel), cancellationToken);
-            int linksSkippedOptedOut = query.Count(c => linkOptedOut.Contains(c.ReferenceId));
-            query = query.Where(c => !linkOptedOut.Contains(c.ReferenceId));
-
-            // Nor do people whose number is flagged as wrong: a link sent to that number reaches someone else.
-            Dictionary<string, DTOs.NumberFlags.NumberFlagInfo> linkWrongNumbers = await _flags.GetFlaggedAsync(
-                SuppressionChannel.ForCampaign(campaign.Channel), cancellationToken);
-            int linksSkippedWrongNumber = query.Count(c => linkWrongNumbers.ContainsKey(c.ReferenceId));
-            query = query.Where(c => !linkWrongNumbers.ContainsKey(c.ReferenceId));
-
-            List<SidhCandidate> targets = query.Take(MaxCandidates).ToList();
-
-            if (targets.Count == 0)
-            {
-                return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Fail(
-                    linksSkippedOptedOut + linksSkippedWrongNumber > 0
-                        ? "Everyone selected has asked not to be contacted or has a number flagged as wrong, so no links were made."
-                        : "No matching candidates were found in SIDH.",
-                    StatusCodes.Status400BadRequest);
-            }
-
-            var links = new List<GeneratedFormLink>(targets.Count);
-            var minted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (SidhCandidate candidate in targets)
-            {
-                // Recipient (secure token) is still created so submissions, the recipient
-                // list, and the completion dashboard all work exactly as for sent campaigns.
-                // With the candidate's language (preferred, else their state's, else English), so either link opens the form in it.
-                await _recipients.EnsureRecipientAsync(
-                    campaignId, candidate.ReferenceId, userId, targeting.LanguageOf(candidate), cancellationToken);
-
-                // Channel sealed into the link: a submission reports the channel the
-                // link was minted for, regardless of later campaign edits.
-                // Two codes rather than one plus a "?src=agent" suffix — the agent
-                // marker is sealed inside the encrypted payload, so it cannot be
-                // forged by editing the URL and the value stays alphanumeric.
-                string encoded = _links.Protect(
-                    campaignId, candidate.ReferenceId, campaign.Channel, isAgent: false);
-                string agentEncoded = _links.Protect(
-                    campaignId, candidate.ReferenceId, campaign.Channel, isAgent: true);
-
-                minted[candidate.ReferenceId] = encoded;
-                links.Add(new GeneratedFormLink
-                {
-                    ReferenceId = candidate.ReferenceId,
-                    Name = candidate.FullName,
-                    CandidateUrl = $"{baseUrl}/form/{encoded}",
-                    AgentUrl = $"{baseUrl}/form/{agentEncoded}",
-                });
-            }
-
-            // Keep the link that was handed out, so the recipients panel can show what
-            // the operator actually distributed. Protect() re-mints a different string
-            // every call, so this is the only record of the link now in circulation.
-            List<string> mintedReferences = minted.Keys.ToList();
-            List<CampaignRecipient> rows = await _db.CampaignRecipients
-                .Where(r => r.CampaignId == campaignId && mintedReferences.Contains(r.ReferenceId))
-                .ToListAsync(cancellationToken);
-            foreach (CampaignRecipient row in rows)
-            {
-                if (minted.TryGetValue(row.ReferenceId, out string? code))
-                {
-                    row.FormLinkCode = code;
-                }
-            }
-            await _db.SaveChangesAsync(cancellationToken);
-
-            await _audit.LogAsync(userId, "GenerateFormLinks", nameof(Campaign), campaignId.ToString(), cancellationToken);
-            _logger.LogInformation("Generated {Count} form link(s) for campaign {CampaignId}.", links.Count, campaignId);
-
-            return ServiceResult<IReadOnlyList<GeneratedFormLink>>.Ok(
-                links, $"Generated {links.Count} form link(s).");
         }
 
         /// <summary>

@@ -15,9 +15,6 @@ namespace SIDH_Api.Interfaces
 
         Task<ServiceResult<string>> DeleteAsync(int templateId, int userId, CancellationToken cancellationToken = default);
 
-        /// <summary>Registers the template with the active SMS provider (MSG91 addTemplate) and stores the returned id.</summary>
-        Task<ServiceResult<SmsTemplateResponse>> RegisterWithProviderAsync(int templateId, RegisterSmsTemplateRequest request, int userId, CancellationToken cancellationToken = default);
-
         Task<ServiceResult<SmsTemplateResponse>> UpsertLanguageAsync(int templateId, UpsertSmsTemplateLanguageRequest request, int userId, CancellationToken cancellationToken = default);
 
         Task<ServiceResult<string>> DeleteLanguageAsync(int templateLanguageId, int userId, CancellationToken cancellationToken = default);

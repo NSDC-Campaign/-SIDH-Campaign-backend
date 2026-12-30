@@ -119,7 +119,7 @@ That message names no role or policy. So that users do not have to hit it to fin
 |---|---|
 | `Reporting` | Dashboard and Campaigns menu items and pages; the Responses tab on Forms; the "Do not contact" page (viewing); the "Contact history" page; the "Analytics" page |
 | `CandidateDirectory` | The candidate picker in the push and send dialogs (the separate Candidates page was removed on 18-Nov-2026: it listed every candidate and nothing needed it) |
-| `CampaignOperations` | New / edit / delete campaign; Send WhatsApp, Push to Ozonetel, Form Links; adding and removing people on the do-not-contact list |
+| `CampaignOperations` | New / edit / delete campaign; Send WhatsApp, Push to Ozonetel; adding and removing people on the do-not-contact list |
 | `ContentManagement` | Upload, activate/deactivate and delete forms |
 | `Messaging` | Nothing yet: the SMS and WhatsApp screens are switched off in the SPA |
 

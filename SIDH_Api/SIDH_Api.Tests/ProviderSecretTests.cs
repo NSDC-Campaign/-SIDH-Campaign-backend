@@ -145,7 +145,7 @@ namespace SIDH_Api.Tests
         [Fact]
         public void A_row_still_in_plaintext_is_passed_through_so_nothing_breaks_before_the_migration()
         {
-            var row = new CommunicationProvider { ProviderId = 2, ProviderName = "MSG91", ApiKey = "legacy-key", ApiSecret = null };
+            var row = new CommunicationProvider { ProviderId = 2, ProviderName = "Twilio", ApiKey = "legacy-key", ApiSecret = null };
 
             CommunicationProvider? revealed = row.WithRevealedSecrets(Protector(), NullLogger.Instance);
 

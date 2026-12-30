@@ -10,7 +10,7 @@ namespace SIDH_Api.Controllers
 {
     /// <summary>
     /// The NSDC candidate sync: its status (settings, counts, recent runs; never names or numbers), "Sync now", "Sync states",
-    /// "Sync by date" and the automatic-sync switch.
+    /// "Sync by date", "Stop sync" and the automatic-sync switch.
     /// Reading needs reporting access; starting a sync or changing the switch needs candidate-directory access (see RoleAccessConvention).
     /// </summary>
     [ApiController]
@@ -106,6 +106,33 @@ namespace SIDH_Api.Controllers
                     ? $"{what} queued. It starts within a minute."
                     : "A sync is already waiting or running. Try again when it has finished.",
                 data = new { runId, queued },
+            });
+        }
+
+        /// <summary>
+        /// Stops a waiting or running sync, manual or automatic, without restarting the app. The records saved so far are
+        /// kept, and starting the same sync again continues from there.
+        /// </summary>
+        [HttpPost("{runId:int}/stop")]
+        public async Task<IActionResult> Stop(int runId, CancellationToken cancellationToken)
+        {
+            int? userId = CurrentUserId();
+            NsdcStopResult result = await _sync.RequestStopAsync(runId, userId, cancellationToken);
+            if (result == NsdcStopResult.NotRunning)
+            {
+                return Conflict(new { success = false, message = "This sync has already ended.", data = (object?)null });
+            }
+
+            if (result != NsdcStopResult.AlreadyStopping)
+            {
+                await _audit.LogAsync(userId, "StopCandidateSync", "NsdcSyncRun", runId.ToString(), cancellationToken);
+            }
+
+            return Ok(new
+            {
+                success = true,
+                message = result == NsdcStopResult.Stopped ? "The sync was stopped before it started." : "Stopping the sync. This takes a few seconds.",
+                data = new { runId, stopped = result == NsdcStopResult.Stopped },
             });
         }
 

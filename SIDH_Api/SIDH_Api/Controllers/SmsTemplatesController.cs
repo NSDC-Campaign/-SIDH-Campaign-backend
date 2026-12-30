@@ -60,13 +60,6 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await _templates.DeleteAsync(id, GetUserId(), cancellationToken));
         }
 
-        /// <summary>Registers the template with the active SMS provider (MSG91) to obtain a sendable template id.</summary>
-        [HttpPost("{id:int}/register")]
-        public async Task<IActionResult> Register(int id, [FromBody] RegisterSmsTemplateRequest request, CancellationToken cancellationToken)
-        {
-            return ToActionResult(await _templates.RegisterWithProviderAsync(id, request ?? new RegisterSmsTemplateRequest(), GetUserId(), cancellationToken));
-        }
-
         [HttpPost("{id:int}/languages")]
         public async Task<IActionResult> UpsertLanguage(int id, [FromBody] UpsertSmsTemplateLanguageRequest request, CancellationToken cancellationToken)
         {

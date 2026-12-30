@@ -72,7 +72,7 @@ the site runs on today, so nothing changes for users; rotate afterwards (section
 | `Mfa__EncryptionKey` | Already set last release |
 | `Providers__EncryptionKey` | **New.** Base64 of 32 random bytes (command in the secrets runbook, section 4). Keep it |
 
-Do not set Meta, Twilio or MSG91 values: they are not in use. Do not set `Security__RefuseExposedSecrets` yet.
+Do not set Meta or Twilio values: they are not in use. Do not set `Security__RefuseExposedSecrets` yet.
 
 > **Stop and check before every publish (learned 19-Oct-2026, when a publish with an empty settings list took the site down for days).**
 > App Service > Environment variables must list at least `Jwt__Key` and `App__LinkEncryptionKey`, and the connection

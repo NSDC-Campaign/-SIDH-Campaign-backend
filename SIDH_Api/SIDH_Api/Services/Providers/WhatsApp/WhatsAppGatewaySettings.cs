@@ -5,7 +5,7 @@ namespace SIDH_Api.Services.Providers.WhatsApp
     {
         /// <summary>
         /// Provider used when no active WhatsApp CommunicationProvider row exists in
-        /// the database — e.g. "Meta", "MSG91" or "Default" (the simulator).
+        /// the database — e.g. "TataTele", "Meta" or "Default" (the simulator).
         /// </summary>
         public string Provider { get; set; } = DefaultWhatsAppProvider.ProviderName;
     }

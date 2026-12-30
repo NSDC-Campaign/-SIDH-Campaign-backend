@@ -37,10 +37,9 @@ problem. It also logs a warning for each setting that still holds a value that w
 | `Ozonetel__CallbackSecret` | Shared secret on the Ozonetel upload callback | Only if you enable the callback | Choose a long random string; put it in the callback URL |
 | `MetaWhatsApp__AccessToken`, `__VerifyToken`, `__AppSecret` | Meta WhatsApp Cloud API | Only if Meta is enabled | Meta developer console |
 | `Twilio__AccountSid`, `Twilio__AuthToken` | Twilio SMS | Only if Twilio is enabled | Twilio console |
-| `Msg91__AuthKey`, `Msg91__WebhookSecret` | MSG91 | Only if MSG91 is enabled | MSG91 dashboard |
 | `Sidh__ApiKey` | Key for the client's candidate API | If the client issues one | Client |
 
-**Providers you do not use (Meta, Twilio, MSG91): do not set them. Revoke the old credentials at the provider
+**Providers you do not use (Meta, Twilio, and MSG91, removed from the app on 2026-12-29): do not set them. Revoke the old credentials at the provider
 instead.** They were exposed, so leaving them valid, even unused, is a risk with no benefit.
 
 ### Rotating the form-link key

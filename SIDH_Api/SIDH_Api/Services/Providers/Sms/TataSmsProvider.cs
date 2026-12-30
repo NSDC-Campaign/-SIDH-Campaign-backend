@@ -164,14 +164,6 @@ namespace SIDH_Api.Services.Providers.Sms
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new SmsProviderStatusResult { Status = SmsStatus.Sent });
 
-        public Task<SmsProviderTemplateResult> CreateTemplateAsync(
-            SmsProviderTemplateDraft draft,
-            CommunicationProvider? configuration,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(SmsProviderTemplateResult.Rejected(
-                "Tata Tele has no API to register templates. Import the DLT-approved template in the Tata Omni SMS Template "
-                + "Manager, then enter its name as the Tata Tele template name on the template's language."));
-
         // --------------------------------------------------------------- Helpers
 
         public static bool IsStop(HttpStatusCode status, string? code) =>

@@ -3,32 +3,24 @@ using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.SmsTemplates;
 using SIDH_Api.Entities;
 using SIDH_Api.Interfaces;
-using SIDH_Api.Services.Providers.Sms;
 
 namespace SIDH_Api.Services
 {
     /// <summary>
     /// Manages the two-table SMS template model (SMSTemplateMaster +
-    /// SMSTemplateLanguage) and registers templates with the active SMS provider
-    /// (MSG91 addTemplate) so each can send through its own DLT flow. Returns DTOs only.
+    /// SMSTemplateLanguage). Returns DTOs only.
     /// </summary>
     public class SmsTemplateService : ISmsTemplateService
     {
         private readonly SidhContext _db;
-        private readonly ISmsProviderResolver _providerResolver;
         private readonly IAuditService _audit;
-        private readonly ILogger<SmsTemplateService> _logger;
 
         public SmsTemplateService(
             SidhContext db,
-            ISmsProviderResolver providerResolver,
-            IAuditService audit,
-            ILogger<SmsTemplateService> logger)
+            IAuditService audit)
         {
             _db = db;
-            _providerResolver = providerResolver;
             _audit = audit;
-            _logger = logger;
         }
 
         public async Task<ServiceResult<IReadOnlyList<SmsTemplateResponse>>> GetTemplatesAsync(CancellationToken cancellationToken = default)
@@ -41,10 +33,8 @@ namespace SIDH_Api.Services
                     TemplateName = t.TemplateName,
                     IsActive = t.IsActive,
                     CreatedDate = t.CreatedDate,
-                    Msg91TemplateId = t.Msg91TemplateId,
                     DltTemplateId = t.DltTemplateId,
                     SenderId = t.SenderId,
-                    Msg91Status = t.Msg91Status,
                     Languages = t.SmsTemplateLanguages
                         .OrderBy(l => l.Language)
                         .Select(l => new SmsTemplateLanguageDto
@@ -125,70 +115,6 @@ namespace SIDH_Api.Services
             return ServiceResult<string>.Ok("Template deleted.", "Template deleted.");
         }
 
-        public async Task<ServiceResult<SmsTemplateResponse>> RegisterWithProviderAsync(
-            int templateId, RegisterSmsTemplateRequest request, int userId, CancellationToken cancellationToken = default)
-        {
-            SmsTemplateMaster? master = await _db.SmsTemplateMasters.FirstOrDefaultAsync(t => t.TemplateId == templateId, cancellationToken);
-            if (master is null)
-            {
-                return ServiceResult<SmsTemplateResponse>.Fail("Template not found.", StatusCodes.Status404NotFound);
-            }
-
-            // Pick the language variant whose content we register (requested, else 'en', else any active).
-            string language = string.IsNullOrWhiteSpace(request.Language) ? "en" : request.Language.Trim();
-            SmsTemplateLanguage? variant =
-                await _db.SmsTemplateLanguages.AsNoTracking()
-                    .FirstOrDefaultAsync(l => l.TemplateId == templateId && l.Language == language, cancellationToken)
-                ?? await _db.SmsTemplateLanguages.AsNoTracking()
-                    .FirstOrDefaultAsync(l => l.TemplateId == templateId && l.IsActive, cancellationToken);
-
-            if (variant is null)
-            {
-                return ServiceResult<SmsTemplateResponse>.Fail(
-                    "Add template content for at least one language before registering it with the provider.",
-                    StatusCodes.Status400BadRequest);
-            }
-
-            var draft = new SmsProviderTemplateDraft
-            {
-                Name = master.TemplateName,
-                Content = variant.TemplateContent,
-                SenderId = string.IsNullOrWhiteSpace(request.SenderId) ? master.SenderId : request.SenderId.Trim(),
-                DltTemplateId = string.IsNullOrWhiteSpace(request.DltTemplateId) ? master.DltTemplateId : request.DltTemplateId.Trim(),
-            };
-
-            try
-            {
-                ResolvedSmsProvider resolved = await _providerResolver.ResolveAsync(request.ProviderId, cancellationToken);
-                SmsProviderTemplateResult result =
-                    await resolved.Provider.CreateTemplateAsync(draft, resolved.Configuration, cancellationToken);
-
-                if (!result.Success)
-                {
-                    return ServiceResult<SmsTemplateResponse>.Fail(
-                        result.ErrorMessage ?? "The provider rejected the template.", StatusCodes.Status502BadGateway);
-                }
-
-                master.Msg91TemplateId = result.TemplateId;
-                master.Msg91Status = result.Status;
-                master.SenderId = draft.SenderId;
-                master.DltTemplateId = draft.DltTemplateId;
-                await _db.SaveChangesAsync(cancellationToken);
-
-                await _audit.LogAsync(userId, "RegisterSmsTemplate", nameof(SmsTemplateMaster), templateId.ToString(), cancellationToken);
-
-                return ServiceResult<SmsTemplateResponse>.Ok(
-                    await ProjectOne(templateId).FirstAsync(cancellationToken),
-                    "Template registered with the SMS provider.");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to register SMS template {TemplateId} with the provider.", templateId);
-                return ServiceResult<SmsTemplateResponse>.Fail(
-                    "Unable to register the template with the SMS provider.", StatusCodes.Status502BadGateway);
-            }
-        }
-
         public async Task<ServiceResult<SmsTemplateResponse>> UpsertLanguageAsync(int templateId, UpsertSmsTemplateLanguageRequest request, int userId, CancellationToken cancellationToken = default)
         {
             bool exists = await _db.SmsTemplateMasters.AnyAsync(t => t.TemplateId == templateId, cancellationToken);
@@ -267,10 +193,8 @@ namespace SIDH_Api.Services
                     TemplateName = t.TemplateName,
                     IsActive = t.IsActive,
                     CreatedDate = t.CreatedDate,
-                    Msg91TemplateId = t.Msg91TemplateId,
                     DltTemplateId = t.DltTemplateId,
                     SenderId = t.SenderId,
-                    Msg91Status = t.Msg91Status,
                     Languages = t.SmsTemplateLanguages
                         .OrderBy(l => l.Language)
                         .Select(l => new SmsTemplateLanguageDto

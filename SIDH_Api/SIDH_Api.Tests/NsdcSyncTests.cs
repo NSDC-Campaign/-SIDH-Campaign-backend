@@ -458,6 +458,39 @@ namespace SIDH_Api.Tests
             Assert.False(Due(JanStart.AddDays(1), six));
         }
 
+        [Theory]
+        [InlineData(NsdcSyncTrigger.Manual, true)]
+        [InlineData(NsdcSyncTrigger.Schedule, false)]
+        [InlineData(NsdcSyncTrigger.Daily, false)]
+        public void Only_a_sync_started_by_a_person_stops_at_its_first_error(string trigger, bool stops)
+        {
+            Assert.Equal(stops, NsdcSyncTrigger.StopsAtFirstError(trigger));
+        }
+
+        [Fact]
+        public void An_automatic_sync_someone_stopped_does_not_start_itself_again_for_that_date()
+        {
+            DateTime ended = JanStart.AddHours(1);
+            Assert.False(Due(ended.AddHours(5), Run(NsdcSyncStatus.Stopped, NsdcSyncTrigger.Schedule, ended)));
+
+            // A sync started by hand and stopped says nothing about the automatic one.
+            Assert.True(Due(ended.AddMinutes(1), Run(NsdcSyncStatus.Stopped, NsdcSyncTrigger.Manual, ended)));
+
+            // Nor does stopping the automatic full sync set off the daily one; stopping a full sync by hand does not replace it.
+            var day = new DateOnly(2026, 12, 31);
+            Assert.True(NsdcSyncSchedule.CoversDay(new NsdcSyncRun { Status = NsdcSyncStatus.Stopped, Trigger = NsdcSyncTrigger.Schedule }, day));
+            Assert.False(NsdcSyncSchedule.CoversDay(new NsdcSyncRun { Status = NsdcSyncStatus.Stopped, Trigger = NsdcSyncTrigger.Manual }, day));
+        }
+
+        [Fact]
+        public void A_stop_request_names_who_asked_and_other_notes_are_not_requests()
+        {
+            Assert.Equal("a.user", NsdcSyncStop.AskedBy(NsdcSyncStop.Request("a.user")));
+            Assert.Null(NsdcSyncStop.AskedBy(null));
+            Assert.Null(NsdcSyncStop.AskedBy(NsdcSyncStop.DoneText("a.user", 72)));
+            Assert.Contains("within 72 hours", NsdcSyncStop.DoneText("a.user", 72));
+        }
+
         [Fact]
         public void The_schedule_reads_in_words()
         {
@@ -579,6 +612,11 @@ namespace SIDH_Api.Tests
         public void A_sync_starts_from_page_one_after_success_or_too_long_a_gap()
         {
             var before = new[] { PartOf7("", NsdcSyncStatus.Failed, 1201) };
+
+            // One stopped with "Stop sync" is continued, like one that failed.
+            Assert.Equal(1201, NsdcSyncService.PlanParts(9, new[] { "SP" }, Array.Empty<string>(), Stopped(NsdcSyncStatus.Stopped), before,
+                new NsdcApiSettings(), JanStart).Single().NextPage);
+
             foreach (NsdcSyncRun? previous in new[] { null, Stopped(NsdcSyncStatus.Succeeded), Stopped(hoursAgo: 73) })
             {
                 NsdcSyncPart part = NsdcSyncService.PlanParts(

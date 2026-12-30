@@ -5,7 +5,7 @@ namespace SIDH_Api.Services.Providers.Sms
     {
         /// <summary>
         /// Provider used when no active SMS CommunicationProvider row exists in the
-        /// database — e.g. "MSG91" or "Default" (the simulator).
+        /// database — e.g. "TataBulk" or "Default" (the simulator).
         /// </summary>
         public string Provider { get; set; } = DefaultSmsProvider.ProviderName;
     }

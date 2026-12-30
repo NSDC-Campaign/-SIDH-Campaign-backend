@@ -14,7 +14,7 @@ namespace SIDH_Api.Services.Providers.Sms
     /// .NET SDK. Credentials come from the active CommunicationProvider row (ApiKey =
     /// AccountSid, ApiSecret = AuthToken, BaseUrl = From number) when present, else
     /// from the "Twilio" config section. Selected when the active provider name (or
-    /// Sms:Provider) is "Twilio". Unlike MSG91, Twilio has no India-DLT flow/template
+    /// Sms:Provider) is "Twilio". Twilio has no India-DLT flow/template
     /// step — the fully rendered message body is sent directly.
     /// </summary>
     public class TwilioSmsProvider : ISmsProvider
@@ -142,22 +142,6 @@ namespace SIDH_Api.Services.Providers.Sms
                 _logger.LogError(ex, "Twilio status fetch failed for sid {Sid}.", providerMessageId);
                 return new SmsProviderStatusResult { Status = SmsStatus.Pending };
             }
-        }
-
-        public Task<SmsProviderTemplateResult> CreateTemplateAsync(
-            SmsProviderTemplateDraft draft,
-            CommunicationProvider? configuration,
-            CancellationToken cancellationToken = default)
-        {
-            // Twilio has no India-DLT template-registration step; the fully rendered
-            // message body is sent inline in SendAsync. Return an accepted result so
-            // the app-side template flow works unchanged when Twilio is the provider.
-            _logger.LogInformation(
-                "Twilio provider: template '{Template}' needs no gateway registration (bodies sent inline).",
-                draft.Name);
-
-            return Task.FromResult(SmsProviderTemplateResult.Accepted(
-                FirstNonEmpty(draft.DltTemplateId, draft.Name)!, "APPROVED"));
         }
 
         // --------------------------------------------------------------- Helpers

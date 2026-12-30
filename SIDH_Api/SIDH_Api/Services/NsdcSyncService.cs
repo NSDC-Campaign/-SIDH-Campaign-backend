@@ -23,6 +23,28 @@ namespace SIDH_Api.Services
         public const string Running = "Running";
         public const string Succeeded = "Succeeded";
         public const string Failed = "Failed";
+
+        /// <summary>Ended by a person with "Stop sync". Continued by the next sync of the same kind, like a failed one.</summary>
+        public const string Stopped = "Stopped";
+    }
+
+    /// <summary>
+    /// "Stop sync": the request is written in the running run's Error column (empty until a run ends), so it reaches the
+    /// sync whichever server runs it, with no extra column. The worker looks for it every few seconds.
+    /// </summary>
+    public static class NsdcSyncStop
+    {
+        public const string Prefix = "Stopping: asked by ";
+
+        public static string Request(string by) => Prefix + by;
+
+        /// <summary>Who asked a running sync to stop; null when nobody did.</summary>
+        public static string? AskedBy(string? error) =>
+            error is not null && error.StartsWith(Prefix, StringComparison.Ordinal) ? error[Prefix.Length..] : null;
+
+        public static string DoneText(string by, int resumeWithinHours) =>
+            $"Stopped by {by}. The records saved so far are kept"
+            + (resumeWithinHours > 0 ? $"; starting the same sync again within {resumeWithinHours} hours continues from here." : ".");
     }
 
     public static class NsdcSyncTrigger
@@ -33,6 +55,12 @@ namespace SIDH_Api.Services
 
         /// <summary>The nightly sync of the previous day's certificates.</summary>
         public const string Daily = "Daily";
+
+        /// <summary>
+        /// True for a sync a person started: the first error ends the whole run, without trying again, so they see it at
+        /// once and decide. The automatic syncs run at night with nobody watching, so those keep trying.
+        /// </summary>
+        public static bool StopsAtFirstError(string? trigger) => string.Equals(trigger, Manual, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>When the scheduled sync is due. Pure functions, so the rules can be tested without a clock or a database.</summary>
@@ -102,6 +130,12 @@ namespace SIDH_Api.Services
                 return false;
             }
 
+            // Someone stopped the automatic sync: it does not start itself again for this date.
+            if (runsSinceStart.Any(r => r.Status == NsdcSyncStatus.Stopped && r.Trigger != NsdcSyncTrigger.Manual))
+            {
+                return false;
+            }
+
             int attempts = runsSinceStart.Count(r => r.Trigger == trigger);
             if (attempts >= Math.Max(1, maxAttempts))
             {
@@ -134,12 +168,14 @@ namespace SIDH_Api.Services
 
         /// <summary>
         /// Whether a run since the daily start already does the daily sync's work for <paramref name="day"/>: a full sync
-        /// (every state, every date) that has not failed, or a sync of every state whose dates include that day.
+        /// (every state, every date) that has not failed, or a sync of every state whose dates include that day. A full sync
+        /// someone stopped counts only if it was the automatic one: stopping that must not start the daily sync at once.
         /// </summary>
         public static bool CoversDay(NsdcSyncRun run, DateOnly day) =>
             run.States is null
             && (run.FromDate is null
                 ? run.Status != NsdcSyncStatus.Failed
+                    && !(run.Status == NsdcSyncStatus.Stopped && run.Trigger == NsdcSyncTrigger.Manual)
                 : run.FromDate <= day && run.ToDate >= day);
 
         /// <summary>
@@ -197,13 +233,16 @@ namespace SIDH_Api.Services
         /// <summary>How often a running sync records that it is still alive.</summary>
         private static readonly TimeSpan HeartbeatEvery = TimeSpan.FromMinutes(1);
 
+        /// <summary>How often a running sync looks whether someone pressed "Stop sync".</summary>
+        private static readonly TimeSpan StopCheckEvery = TimeSpan.FromSeconds(3);
+
         /// <summary>
         /// How long after a sync ends the page keeps showing the counts of the sync before it, while the new counts are
         /// worked out. After that, if they were never saved, the page works them out itself.
         /// </summary>
         private static readonly TimeSpan CountsWait = TimeSpan.FromHours(1);
 
-        /// <summary>Waits before the 2nd, 3rd and 4th try of a page that failed with a timeout or server error.</summary>
+        /// <summary>Waits before the 2nd, 3rd and 4th try of a page that failed with a timeout or server error (automatic syncs only).</summary>
         private static readonly TimeSpan[] RetryDelays = { TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(90) };
 
         private readonly SidhContext _db;
@@ -361,12 +400,66 @@ namespace SIDH_Api.Services
                 ? from.ToString("d MMM yyyy", CultureInfo.InvariantCulture) + " to " + to.ToString("d MMM yyyy", CultureInfo.InvariantCulture)
                 : null;
 
+        public async Task<NsdcStopResult> RequestStopAsync(int runId, int? userId, CancellationToken cancellationToken = default)
+        {
+            string by = (userId is int id
+                ? await _db.Users.AsNoTracking().Where(u => u.UserId == id).Select(u => u.UserName).FirstOrDefaultAsync(cancellationToken)
+                : null) ?? "a user";
+
+            // Still waiting: it never starts.
+            DateTime now = DateTime.UtcNow;
+            string before = $"Stopped by {by} before it started.";
+            int ended = await _db.NsdcSyncRuns
+                .Where(r => r.Id == runId && r.Status == NsdcSyncStatus.Queued)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.Status, NsdcSyncStatus.Stopped)
+                    .SetProperty(r => r.FinishedAt, now)
+                    .SetProperty(r => r.Error, before),
+                    cancellationToken);
+            if (ended == 1)
+            {
+                return NsdcStopResult.Stopped;
+            }
+
+            string request = NsdcSyncStop.Request(by);
+            int asked = await _db.NsdcSyncRuns
+                .Where(r => r.Id == runId && r.Status == NsdcSyncStatus.Running
+                    && (r.Error == null || !r.Error.StartsWith(NsdcSyncStop.Prefix)))
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.Error, request), cancellationToken);
+            if (asked == 1)
+            {
+                return NsdcStopResult.Stopping;
+            }
+
+            return await _db.NsdcSyncRuns.AnyAsync(r => r.Id == runId && r.Status == NsdcSyncStatus.Running, cancellationToken)
+                ? NsdcStopResult.AlreadyStopping
+                : NsdcStopResult.NotRunning;
+        }
+
         public async Task<int?> ClaimNextAsync(CancellationToken cancellationToken = default)
         {
             DateTime now = DateTime.UtcNow;
 
             // A run whose heartbeat stopped: the app restarted or stopped during it. What it saved is kept.
             DateTime staleBefore = now - StaleAfter;
+            int resumeHours = _settings.CurrentValue.ResumeWithinHours;
+            var askedToStop = await _db.NsdcSyncRuns.AsNoTracking()
+                .Where(r => r.Status == NsdcSyncStatus.Running && (r.HeartbeatAt ?? r.StartedAt ?? r.CreatedAt) < staleBefore
+                    && r.Error != null && r.Error.StartsWith(NsdcSyncStop.Prefix))
+                .Select(r => new { r.Id, r.Error })
+                .ToListAsync(cancellationToken);
+            foreach (var asked in askedToStop)
+            {
+                string done = NsdcSyncStop.DoneText(NsdcSyncStop.AskedBy(asked.Error)!, resumeHours);
+                await _db.NsdcSyncRuns
+                    .Where(r => r.Id == asked.Id && r.Status == NsdcSyncStatus.Running)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(r => r.Status, NsdcSyncStatus.Stopped)
+                        .SetProperty(r => r.FinishedAt, now)
+                        .SetProperty(r => r.Error, done),
+                        cancellationToken);
+            }
+
             await _db.NsdcSyncRuns
                 .Where(r => r.Status == NsdcSyncStatus.Running && (r.HeartbeatAt ?? r.StartedAt ?? r.CreatedAt) < staleBefore)
                 .ExecuteUpdateAsync(s => s
@@ -538,14 +631,71 @@ namespace SIDH_Api.Services
             // counts) does not make a working sync look stopped.
             using var stopBeat = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Task beat = BeatAsync(runId, stopBeat.Token);
+            using var stop = new StopRequest();
+            Task watch = WatchForStopAsync(runId, stop, stopBeat.Token);
             try
             {
-                await ProcessRunAsync(runId, cancellationToken);
+                await ProcessRunAsync(runId, stop, cancellationToken);
             }
             finally
             {
                 stopBeat.Cancel();
                 await beat;
+                await watch;
+            }
+        }
+
+        /// <summary>Set once someone asks the running sync to stop.</summary>
+        private sealed class StopRequest : IDisposable
+        {
+            private readonly CancellationTokenSource _asked = new();
+            private volatile string? _by;
+
+            public string? By => _by;
+
+            public CancellationToken Token => _asked.Token;
+
+            public void Ask(string by)
+            {
+                _by = by;
+                _asked.Cancel();
+            }
+
+            public void Dispose() => _asked.Dispose();
+        }
+
+        /// <summary>Looks every <see cref="StopCheckEvery"/>, on its own connection, whether someone pressed "Stop sync".</summary>
+        private async Task WatchForStopAsync(int runId, StopRequest stop, CancellationToken ended)
+        {
+            using var timer = new PeriodicTimer(StopCheckEvery);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(ended))
+                {
+                    try
+                    {
+                        await using AsyncServiceScope scope = _services.CreateAsyncScope();
+                        SidhContext db = scope.ServiceProvider.GetRequiredService<SidhContext>();
+                        string? note = await db.NsdcSyncRuns.AsNoTracking()
+                            .Where(r => r.Id == runId && r.Status == NsdcSyncStatus.Running)
+                            .Select(r => r.Error)
+                            .FirstOrDefaultAsync(ended);
+                        if (NsdcSyncStop.AskedBy(note) is string by)
+                        {
+                            _logger.LogInformation("NSDC sync {RunId}: asked to stop.", runId);
+                            stop.Ask(by);
+                            return;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && !ended.IsCancellationRequested)
+                    {
+                        _logger.LogWarning(ex, "Could not check whether NSDC sync {RunId} was asked to stop; checking again shortly.", runId);
+                    }
+                }
+            }
+            catch (Exception) when (ended.IsCancellationRequested)
+            {
+                // The run ended.
             }
         }
 
@@ -577,7 +727,7 @@ namespace SIDH_Api.Services
             }
         }
 
-        private async Task ProcessRunAsync(int runId, CancellationToken cancellationToken)
+        private async Task ProcessRunAsync(int runId, StopRequest stop, CancellationToken cancellationToken)
         {
             NsdcSyncRun run = await _db.NsdcSyncRuns.FirstAsync(r => r.Id == runId, cancellationToken);
             NsdcApiSettings settings = _settings.CurrentValue;
@@ -602,9 +752,10 @@ namespace SIDH_Api.Services
                 run.Schemes = string.Join(",", schemes);
                 IReadOnlyList<string> states = SplitStates(run.States);
 
-                // The last sync of the same kind: if it stopped part-way not long ago, this one continues it.
+                // The last sync of the same kind: if it stopped part-way not long ago, this one continues it. One that was
+                // stopped while still waiting fetched nothing, so it is passed over.
                 NsdcSyncRun? previous = await _db.NsdcSyncRuns.AsNoTracking()
-                    .Where(r => r.Id < run.Id && r.FinishedAt != null && r.Schemes == run.Schemes && r.States == run.States
+                    .Where(r => r.Id < run.Id && r.StartedAt != null && r.FinishedAt != null && r.Schemes == run.Schemes && r.States == run.States
                         && r.FromDate == run.FromDate && r.ToDate == run.ToDate)
                     .OrderByDescending(r => r.Id)
                     .FirstOrDefaultAsync(cancellationToken);
@@ -626,6 +777,23 @@ namespace SIDH_Api.Services
                 await _db.Database.ExecuteSqlRawAsync("DELETE FROM dbo.NsdcCandidateStage", cancellationToken);
 
                 int parallel = Math.Clamp(settings.Parallel, 1, 6);
+                bool stopAtFirstError = NsdcSyncTrigger.StopsAtFirstError(run.Trigger);
+                using var halt = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+
+                async Task SyncAsync(NsdcSyncPart part, int ahead, CancellationToken ct)
+                {
+                    if (halt.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    await SyncPartAsync(run, part, ahead, settings, halt.Token, ct);
+                    if (stopAtFirstError && part.Status == NsdcSyncStatus.Failed)
+                    {
+                        halt.Cancel();
+                    }
+                }
+
                 _logger.LogInformation("NSDC sync {RunId} started ({Trigger}) for {Schemes}, {States}, {Dates}.",
                     run.Id, run.Trigger, run.Schemes, states.Count == 0 ? "every state" : $"{states.Count} state(s)",
                     DatesText(run.FromDate, run.ToDate) is string dates ? "certificates issued " + dates : "every certificate date");
@@ -634,7 +802,7 @@ namespace SIDH_Api.Services
                     // One scheme at a time, with pages fetched ahead.
                     foreach (NsdcSyncPart part in todo)
                     {
-                        await SyncPartAsync(run, part, parallel, settings, cancellationToken);
+                        await SyncAsync(part, parallel, cancellationToken);
                     }
                 }
                 else
@@ -643,7 +811,7 @@ namespace SIDH_Api.Services
                     await Parallel.ForEachAsync(
                         todo,
                         new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = cancellationToken },
-                        async (part, ct) => await SyncPartAsync(run, part, 1, settings, ct));
+                        async (part, ct) => await SyncAsync(part, 1, ct));
                 }
 
                 List<NsdcSyncPart> unfinished = parts.Where(p => p.Status != NsdcSyncStatus.Succeeded).ToList();
@@ -659,12 +827,19 @@ namespace SIDH_Api.Services
                 }
                 else
                 {
-                    NsdcSyncPart first = unfinished[0];
+                    // The part that failed, not one that was only waiting when the run stopped.
+                    NsdcSyncPart first = unfinished.FirstOrDefault(p => p.Status == NsdcSyncStatus.Failed) ?? unfinished[0];
                     run.Status = NsdcSyncStatus.Failed;
                     run.Error = Cut(
-                        $"{unfinished.Count} of {parts.Count} part(s) did not finish; the next sync of the same kind continues them. "
-                        + $"{PartName(first)}: {first.Error}", 2000);
-                    _logger.LogError("NSDC sync {RunId} failed: {Error}", run.Id, run.Error);
+                        stopAtFirstError
+                            ? "Stopped at the first error, without trying again. The records saved so far are kept; start the same sync again to continue. "
+                              + $"{PartName(first)}: {first.Error}"
+                            : $"{unfinished.Count} of {parts.Count} part(s) did not finish; the next sync of the same kind continues them. "
+                              + $"{PartName(first)}: {first.Error}", 2000);
+                    if (stop.By is null)
+                    {
+                        _logger.LogError("NSDC sync {RunId} failed: {Error}", run.Id, run.Error);
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -684,6 +859,17 @@ namespace SIDH_Api.Services
                 run.Error = Cut($"Unexpected error ({ex.GetType().Name}): {ex.Message}", 2000);
                 _logger.LogError(ex, "NSDC sync {RunId} failed with an unexpected error.", run.Id);
             }
+
+            if (run.Status == NsdcSyncStatus.Failed && stop.By is string stoppedBy)
+            {
+                // Not a failure: someone pressed "Stop sync".
+                run.Status = NsdcSyncStatus.Stopped;
+                run.Error = NsdcSyncStop.DoneText(stoppedBy, settings.ResumeWithinHours);
+                _logger.LogInformation("NSDC sync {RunId} stopped on request.", run.Id);
+            }
+
+            // Written even when it is null: a stop asked for just as the last page was saved leaves its request here.
+            _db.Entry(run).Property(r => r.Error).IsModified = true;
 
             // Parts left unfinished keep their place (NextPage) for the next sync of the same kind.
             foreach (NsdcSyncPart part in parts.Where(p => p.Status is NsdcSyncStatus.Pending or NsdcSyncStatus.Running))
@@ -744,14 +930,14 @@ namespace SIDH_Api.Services
 
         /// <summary>
         /// The parts of a run: one per scheme (a full sync) or per scheme and state. When the last sync of the same kind
-        /// failed no more than NsdcApi:ResumeWithinHours ago, its finished parts are carried over (not fetched again) and
+        /// failed or was stopped no more than NsdcApi:ResumeWithinHours ago, its finished parts are carried over (not fetched again) and
         /// its unfinished ones continue from their last saved page. Otherwise every part starts at page 1.
         /// </summary>
         public static List<NsdcSyncPart> PlanParts(
             int runId, IReadOnlyList<string> schemes, IReadOnlyList<string> states, NsdcSyncRun? previous,
             IReadOnlyCollection<NsdcSyncPart> previousParts, NsdcApiSettings settings, DateTime utcNow)
         {
-            bool resume = previous is { Status: NsdcSyncStatus.Failed, FinishedAt: DateTime finished }
+            bool resume = previous is { Status: NsdcSyncStatus.Failed or NsdcSyncStatus.Stopped, FinishedAt: DateTime finished }
                 && utcNow - finished <= TimeSpan.FromHours(Math.Max(0, settings.ResumeWithinHours));
             IReadOnlyList<string> partStates = states.Count == 0 ? new[] { "" } : states;
             var parts = new List<NsdcSyncPart>();
@@ -819,9 +1005,11 @@ namespace SIDH_Api.Services
         /// Fetches and saves one part from its saved place to its last page, then marks the part's rows that were not
         /// returned as "not seen" (not for a run limited by date: it sees only some of the part's rows). Up to <paramref name="ahead"/> pages are fetched at once (once the number of pages is
         /// known); they are saved in page order. An error ends this part only: it is recorded on the part, which keeps
-        /// its place, and the other parts go on.
+        /// its place, and the caller decides whether the other parts go on. <paramref name="halt"/> ends the part because
+        /// another one failed or someone stopped the sync: fetching stops, a save under way is completed, and the part keeps its place.
         /// </summary>
-        private async Task SyncPartAsync(NsdcSyncRun run, NsdcSyncPart part, int ahead, NsdcApiSettings settings, CancellationToken cancellationToken)
+        private async Task SyncPartAsync(
+            NsdcSyncRun run, NsdcSyncPart part, int ahead, NsdcApiSettings settings, CancellationToken halt, CancellationToken cancellationToken)
         {
             string? state = part.State.Length == 0 ? null : part.State;
             string name = PartName(part);
@@ -830,7 +1018,8 @@ namespace SIDH_Api.Services
             int maxPages = Math.Max(1, settings.MaxPages);
             var batch = new Dictionary<string, NsdcCandidate>(StringComparer.OrdinalIgnoreCase);
             var fetching = new Queue<(int Page, Task<NsdcPage> Fetch)>();
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, halt);
+            TimeSpan[] retryDelays = NsdcSyncTrigger.StopsAtFirstError(run.Trigger) ? Array.Empty<TimeSpan>() : RetryDelays;
 
             // Set when a retry note is shown on the page, so it is cleared again once a page arrives.
             int noted = 0;
@@ -854,11 +1043,12 @@ namespace SIDH_Api.Services
                 int next = part.NextPage ?? 1;
                 for (; ; )
                 {
+                    halt.ThrowIfCancellationRequested();
                     int window = totalPages > 0 ? Math.Max(1, ahead) : 1;
                     while (fetching.Count < window && (totalPages == 0 || next <= totalPages) && next <= maxPages)
                     {
                         int p = next++;
-                        fetching.Enqueue((p, FetchWithRetryAsync(part.Scheme, state, run.FromDate, run.ToDate, p, onRetry, stop.Token)));
+                        fetching.Enqueue((p, FetchWithRetryAsync(part.Scheme, state, run.FromDate, run.ToDate, p, retryDelays, onRetry, stop.Token)));
                     }
 
                     if (fetching.Count == 0)
@@ -998,6 +1188,10 @@ namespace SIDH_Api.Services
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (OperationCanceledException) when (halt.IsCancellationRequested)
+            {
+                // Another part failed, or someone stopped the sync. This one is recorded as not finished with the others.
             }
             catch (Exception ex)
             {
@@ -1177,8 +1371,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
         }
 
         private async Task<NsdcPage> FetchWithRetryAsync(
-            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, Func<string, Task> onRetry,
-            CancellationToken cancellationToken)
+            string scheme, string? state, DateOnly? fromDate, DateOnly? toDate, int page, TimeSpan[] retryDelays,
+            Func<string, Task> onRetry, CancellationToken cancellationToken)
         {
             for (int attempt = 0; ; attempt++)
             {
@@ -1186,13 +1380,13 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 {
                     return await _api.FetchPageAsync(scheme, state, fromDate, toDate, page, cancellationToken);
                 }
-                catch (NsdcApiException ex) when (ex.Retryable && attempt < RetryDelays.Length)
+                catch (NsdcApiException ex) when (ex.Retryable && attempt < retryDelays.Length)
                 {
-                    int seconds = (int)RetryDelays[attempt].TotalSeconds;
+                    int seconds = (int)retryDelays[attempt].TotalSeconds;
                     _logger.LogWarning("NSDC {Scheme} {State} page {Page} failed ({Error}); trying again in {Seconds} s.",
                         scheme, state ?? "(every state)", page, ex.Message, seconds);
-                    await onRetry($"{ex.Message} Trying again in {seconds} s (try {attempt + 2} of {RetryDelays.Length + 1}).");
-                    await Task.Delay(RetryDelays[attempt], cancellationToken);
+                    await onRetry($"{ex.Message} Trying again in {seconds} s (try {attempt + 2} of {retryDelays.Length + 1}).");
+                    await Task.Delay(retryDelays[attempt], cancellationToken);
                 }
             }
         }
@@ -1388,7 +1582,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                         Skipped = r.Skipped,
                         MarkedMissing = r.MarkedMissing,
                         Returned = r.Returned,
-                        Error = r.Error,
+                        Error = r.Status == NsdcSyncStatus.Running ? null : r.Error,
+                        Stopping = r.Status == NsdcSyncStatus.Running && NsdcSyncStop.AskedBy(r.Error) is not null,
                         Parts = stats?.Parts ?? 0,
                         PartsDone = stats?.Done ?? 0,
                         ContinuesRunId = stats is not null && stats.Cycle < r.Id ? stats.Cycle : null,
@@ -1396,8 +1591,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 }).ToList();
 
                 // What the next sync of the same kind continues, when the last one stopped part-way not long ago.
-                NsdcSyncRunDto? lastFinished = dto.Runs.FirstOrDefault(r => r.FinishedAt is not null);
-                if (lastFinished is { Status: NsdcSyncStatus.Failed, FinishedAt: DateTime f, Parts: > 0 }
+                NsdcSyncRunDto? lastFinished = dto.Runs.FirstOrDefault(r => r.FinishedAt is not null && r.StartedAt is not null);
+                if (lastFinished is { Status: NsdcSyncStatus.Failed or NsdcSyncStatus.Stopped, FinishedAt: DateTime f, Parts: > 0 }
                     && now - f <= TimeSpan.FromHours(Math.Max(0, settings.ResumeWithinHours))
                     && lastFinished.PartsDone < lastFinished.Parts)
                 {
@@ -1416,7 +1611,8 @@ SELECT @ins, @upd, @unch, @dup, @ret;";
                 // failed) are they worked out here, once per finished sync.
                 // A sync saves its counts a little after it ends (they can take minutes); until then, for up to
                 // CountsWait, the page shows the counts of the sync before it.
-                NsdcSyncRun? lastEnded = runs.FirstOrDefault(r => r.FinishedAt is not null);
+                // One stopped before it started changed nothing and has no counts.
+                NsdcSyncRun? lastEnded = runs.FirstOrDefault(r => r.FinishedAt is not null && r.StartedAt is not null);
                 NsdcCounts? counts = ReadCounts(lastEnded?.CountsJson);
                 if (counts is null && lastEnded is { FinishedAt: DateTime ended } && now - ended < CountsWait)
                 {

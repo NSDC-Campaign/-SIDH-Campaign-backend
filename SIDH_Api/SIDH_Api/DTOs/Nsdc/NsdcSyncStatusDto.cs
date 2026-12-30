@@ -139,6 +139,9 @@ namespace SIDH_Api.DTOs.Nsdc
         public int Returned { get; set; }
         public string? Error { get; set; }
 
+        /// <summary>True from "Stop sync" until the running sync has stopped.</summary>
+        public bool Stopping { get; set; }
+
         /// <summary>The states synced, as NSDC spells them; empty for a full sync.</summary>
         public List<string> States { get; set; } = new();
 

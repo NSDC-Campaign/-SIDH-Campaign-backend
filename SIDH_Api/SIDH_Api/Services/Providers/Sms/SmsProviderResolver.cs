@@ -66,7 +66,7 @@ namespace SIDH_Api.Services.Providers.Sms
                     providerName);
             }
 
-            // No DB provider selected: use the configured gateway (e.g. "MSG91"),
+            // No DB provider selected: use the configured gateway (e.g. "TataBulk"),
             // then the built-in default simulator, then whatever is registered.
             return _providers.FirstOrDefault(p => string.Equals(p.Name, _gateway.Provider, StringComparison.OrdinalIgnoreCase))
                    ?? _providers.FirstOrDefault(p => p.Name == DefaultSmsProvider.ProviderName)

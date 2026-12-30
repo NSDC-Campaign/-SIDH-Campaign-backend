@@ -29,7 +29,6 @@ namespace SIDH_Api.Helpers
             new("Jwt:Key", "385c6832252dd1565fc889969307e62946f4c0006991e9f337dc6f5974bd5955"),
             new("MetaWhatsApp:AccessToken", "81051ee897c5aa700b1af7cdda989e5bce3551a1a1cef3b23ad4b347f4403e32"),
             new("MetaWhatsApp:VerifyToken", "7c732c55a39f7697fbf98e1257457a8a137b30d341b8460b83255945358b5ad0"),
-            new("Msg91:AuthKey", "c8fcd5b0296e8c754df85d52811735ebb579a129d54433bbdd8ae9072d4f2326"),
             new("Twilio:AccountSid", "0023ab7e24ce3297e113466fe30ef666ce198475724a7d045f5db510a51beb2f"),
             new("Twilio:AuthToken", "71331b537c70048e39851b3838d2294896b3412476c71d16ec98c509139f1d20"),
         };

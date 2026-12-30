@@ -182,13 +182,6 @@ namespace SIDH_Api.Controllers
             return ToActionResult(await files.ResolveAsync(id, runId, fileId, request.WasSent == true, GetUserId(), cancellationToken));
         }
 
-        /// <summary>Generates encoded per-candidate form links without sending anything (for external campaign operators).</summary>
-        [HttpPost("{id:int}/generate-links")]
-        public async Task<IActionResult> GenerateFormLinks(int id, [FromBody] GenerateFormLinksRequest request, CancellationToken cancellationToken)
-        {
-            return ToActionResult(await _executionService.GenerateFormLinksAsync(id, request ?? new GenerateFormLinksRequest(), GetUserId(), cancellationToken));
-        }
-
         /// <summary>Pushes the campaign's candidates (phone, reference ID and form links) to its dialer campaign.</summary>
         [HttpPost("{id:int}/push-to-dialer")]
         public async Task<IActionResult> PushToDialer(int id, [FromBody] DialerPushRequest request, CancellationToken cancellationToken)

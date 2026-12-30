@@ -4,7 +4,7 @@ using SIDH_Api.Services.Providers.Ivrs;
 namespace SIDH_Api.Interfaces
 {
     /// <summary>
-    /// Abstraction over an IVRS/voice gateway (MSG91 Voice, Exotel, Plivo, …).
+    /// Abstraction over an IVRS/voice gateway (Exotel, Plivo, …).
     /// Register one implementation per provider; the resolver selects the active
     /// one from CommunicationProviders by <see cref="Name"/>.
     /// </summary>

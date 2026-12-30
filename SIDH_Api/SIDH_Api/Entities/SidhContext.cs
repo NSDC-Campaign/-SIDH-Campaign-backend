@@ -385,10 +385,8 @@ public partial class SidhContext : DbContext
             entity.Property(e => e.TemplateName).HasMaxLength(200);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(sysutcdatetime())");
-            entity.Property(e => e.Msg91TemplateId).HasMaxLength(100);
             entity.Property(e => e.DltTemplateId).HasMaxLength(100);
             entity.Property(e => e.SenderId).HasMaxLength(20);
-            entity.Property(e => e.Msg91Status).HasMaxLength(30);
         });
 
         modelBuilder.Entity<SmsTemplateLanguage>(entity =>

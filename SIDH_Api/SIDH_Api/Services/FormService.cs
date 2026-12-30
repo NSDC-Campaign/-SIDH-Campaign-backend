@@ -58,8 +58,9 @@ namespace SIDH_Api.Services
         /// <summary>
         /// Resolves the URL identifier to a recipient. Accepts BOTH link formats:
         /// the encrypted encoded value (campaignId + referenceId + channel, from
-        /// generate-links) and the classic random recipient token (from SMS/WhatsApp
-        /// sends) — so every previously issued link keeps working.
+        /// dialer and WhatsApp campaigns, and links made by hand before 2026-12-29)
+        /// and the classic random recipient token (from SMS/WhatsApp sends) — so
+        /// every previously issued link keeps working.
         /// <para>
         /// LinkChannel is the delivery channel sealed into the encrypted link, or
         /// null for classic tokens and links minted before it was carried.
