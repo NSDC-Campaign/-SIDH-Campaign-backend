@@ -11,7 +11,7 @@ namespace SIDH_Api.Helpers
 
         public static readonly string[] Values = { WrongNumber, InvalidNumber };
 
-        /// <summary>A plain label for screens and the CSV.</summary>
+        /// <summary>A plain label for screens and the Excel file.</summary>
         public static string Label(string? reason) => reason switch
         {
             WrongNumber => "Wrong number",

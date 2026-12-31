@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
@@ -6,6 +8,7 @@ using SIDH_Api.DTOs.FormResponses;
 using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Services
 {
@@ -18,6 +21,12 @@ namespace SIDH_Api.Services
     {
         /// <summary>Values offered per question in the "Add filter" list.</summary>
         private const int MaxDistinctValues = 200;
+
+        /// <summary>Responses read at a time, with all their answers, while an export is written.</summary>
+        private const int ExportSlice = 1000;
+
+        /// <summary>Seconds one query of an export may take: after an idle time the database reads everything from disk.</summary>
+        private const int ExportTimeoutSeconds = 60;
 
         private readonly SidhContext _db;
         private readonly IWebHostEnvironment _env;
@@ -39,38 +48,32 @@ namespace SIDH_Api.Services
             // The schema describes what candidates ANSWERED, so interactions that closed
             // before the survey was answered are excluded from both the field values and
             // the total they are measured against.
-            IQueryable<FormResponseDetail> details = _db.FormResponseDetails.AsNoTracking()
-                .Where(d => d.Response.FormId == formId
-                            && d.Response.Disposition == ResponseDisposition.Completed);
             IQueryable<FormResponse> headers = _db.FormResponses.AsNoTracking()
                 .Where(r => r.FormId == formId && r.Disposition == ResponseDisposition.Completed);
 
             if (campaignId is int cid)
             {
-                details = details.Where(d => d.Response.CampaignId == cid);
                 headers = headers.Where(r => r.CampaignId == cid);
             }
 
             long total = await headers.LongCountAsync(cancellationToken);
 
-            // Distinct (field, value) pairs, grouped in memory into field → values.
-            var pairs = await details
-                .Select(d => new { d.FieldName, d.FieldValue })
-                .Distinct()
-                .ToListAsync(cancellationToken);
+            // The different answers, grouped in memory into field → values. A question nobody answered is kept: it is a
+            // column of the list.
+            List<AnswerCount> answers = await CountAnswersAsync(headers.SelectMany(r => r.FormResponseDetails), cancellationToken);
 
-            List<FormFieldOptions> fields = pairs
-                .GroupBy(p => p.FieldName)
+            List<FormFieldOptions> fields = answers
+                .GroupBy(a => a.Field)
                 .Select(g => new FormFieldOptions
                 {
                     Field = g.Key,
-                    Values = g.Select(x => x.FieldValue)
+                    Values = g.Select(a => a.Value)
                         .Where(v => !string.IsNullOrWhiteSpace(v))
-                        .Select(v => v!)
                         // A filter has to match the stored answer exactly, so one holding a phone number or email
                         // cannot be offered in its hidden form; it is left out.
                         .Where(v => PiiMasking.HideContacts(v) == v)
-                        .Distinct()
+                        // The database ignores spaces at the end, so both spellings would find the same responses.
+                        .DistinctBy(v => v.TrimEnd(' '))
                         .OrderBy(v => v)
                         .Take(MaxDistinctValues)
                         .ToList(),
@@ -94,10 +97,19 @@ namespace SIDH_Api.Services
 
             int totalCount = await query.CountAsync(cancellationToken);
 
-            var headers = await query
+            List<FormResponseRow> rows = await ToRowsAsync(query
                 .OrderByDescending(r => r.SubmittedDate)
                 .Skip((request.Page - 1) * request.PageSize)
-                .Take(request.PageSize)
+                .Take(request.PageSize), cancellationToken);
+
+            var paged = new PagedResult<FormResponseRow>(rows, request.Page, request.PageSize, totalCount);
+            return ServiceResult<PagedResult<FormResponseRow>>.Ok(paged);
+        }
+
+        /// <summary>The responses with their answers. Phone numbers and emails typed into an answer are hidden.</summary>
+        private async Task<List<FormResponseRow>> ToRowsAsync(IQueryable<FormResponse> responses, CancellationToken cancellationToken)
+        {
+            var headers = await responses
                 .Select(r => new
                 {
                     r.ResponseId,
@@ -124,7 +136,7 @@ namespace SIDH_Api.Services
                 .GroupBy(d => d.ResponseId)
                 .ToDictionary(g => g.Key, g => g);
 
-            List<FormResponseRow> rows = headers.Select(h => new FormResponseRow
+            return headers.Select(h => new FormResponseRow
             {
                 ResponseId = h.ResponseId,
                 CampaignId = h.CampaignId,
@@ -143,9 +155,188 @@ namespace SIDH_Api.Services
                     ? d.GroupBy(x => x.FieldName).ToDictionary(g => g.Key, g => PiiMasking.HideContacts(g.Last().FieldValue))
                     : new Dictionary<string, string?>(),
             }).ToList();
+        }
 
-            var paged = new PagedResult<FormResponseRow>(rows, request.Page, request.PageSize, totalCount);
-            return ServiceResult<PagedResult<FormResponseRow>>.Ok(paged);
+        // ------------------------------------------------------------------ Excel file
+
+        public async Task<ServiceResult<ExportPlan>> PlanExportAsync(
+            int formId, FormResponseQueryRequest request, CancellationToken cancellationToken = default)
+        {
+            var form = await _db.Forms.AsNoTracking()
+                .Where(f => f.FormId == formId)
+                .Select(f => new { f.FormName, f.Version })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (form is null)
+            {
+                return ServiceResult<ExportPlan>.Fail("Form not found.", StatusCodes.Status404NotFound);
+            }
+
+            _db.Database.SetCommandTimeout(ExportTimeoutSeconds);
+            string? html = await ReadFormAsync(formId, cancellationToken);
+            Dictionary<string, Dictionary<string, string>> choices = FormQuestions.Choices(html);
+
+            // Every question that has been answered, in the form's own order; what the form no longer has comes last.
+            IReadOnlyList<FormQuestion> questions = FormQuestions.Read(html);
+            List<string> order = questions.Select(q => q.Field).ToList();
+            var typed = questions.Where(q => q.Typed).Select(q => q.Field).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            List<string> stored = await AnsweredFieldsAsync(formId, order, cancellationToken);
+            List<string> fields = stored
+                .OrderBy(f => order.FindIndex(o => o.Equals(f, StringComparison.OrdinalIgnoreCase)) is var at and >= 0 ? at : int.MaxValue)
+                .ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var columns = new List<ExcelColumn>
+            {
+                new("Reference ID", 24), new("Submitted on (IST)", 24), new("Submitted by", 15), new("Agent ID", 14), new("Device", 16),
+                new("Outcome", 24), new("State", 24), new("Language", 14), new("Campaign", 34),
+            };
+            columns.AddRange(fields.Select(f =>
+            {
+                string heading = FieldWords.Key(f);
+                return new ExcelColumn(heading, typed.Contains(f) ? 40 : Math.Clamp(heading.Length + 6, 18, 34));
+            }));
+
+            return ServiceResult<ExportPlan>.Ok(new ExportPlan
+            {
+                Title = "Form responses",
+                SheetName = "Responses",
+                FileName = "form-responses",
+                Columns = columns,
+                Filters = await DescribeAsync(form.FormName, form.Version, request, choices, cancellationToken),
+                Note = "Phone numbers and emails typed into an answer are hidden.",
+                RowCount = await BuildFilteredQuery(formId, request).CountAsync(cancellationToken),
+                ReadSlices = token => ReadSlicesAsync(formId, request, fields, choices, token),
+            });
+        }
+
+        /// <summary>
+        /// The questions with an answer to this form. All answers are read once for their different names, without looking
+        /// up the form of each (minutes with a crore of answers); only names the form does not have are looked up.
+        /// </summary>
+        private async Task<List<string>> AnsweredFieldsAsync(int formId, List<string> questions, CancellationToken cancellationToken)
+        {
+            List<string> names = await _db.FormResponseDetails.AsNoTracking().Select(d => d.FieldName).Distinct().ToListAsync(cancellationToken);
+            ILookup<bool, string> known = names.ToLookup(n => questions.Contains(n, StringComparer.OrdinalIgnoreCase));
+            List<string> others = known[false].ToList();
+            if (others.Count > 0)
+            {
+                others = await _db.FormResponseDetails.AsNoTracking()
+                    .Where(d => others.Contains(d.FieldName) && d.Response.FormId == formId)
+                    .Select(d => d.FieldName)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+            }
+
+            return known[true].Concat(others).ToList();
+        }
+
+        private async IAsyncEnumerable<IReadOnlyList<object?[]>> ReadSlicesAsync(
+            int formId, FormResponseQueryRequest request, List<string> fields, Dictionary<string, Dictionary<string, string>> choices,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            Dictionary<int, string> campaigns = await _db.Campaigns.AsNoTracking()
+                .Where(c => c.FormId == formId || c.FormResponses.Any(r => r.FormId == formId))
+                .Select(c => new { c.CampaignId, c.CampaignName })
+                .ToDictionaryAsync(c => c.CampaignId, c => c.CampaignName, cancellationToken);
+
+            // The filters run once, for the ids; the answers follow a slice at a time, in the order of the page.
+            List<long> ids = await BuildFilteredQuery(formId, request)
+                .OrderByDescending(r => r.SubmittedDate).ThenByDescending(r => r.ResponseId)
+                .Select(r => r.ResponseId)
+                .Take(ExcelWriter.MaxRows)
+                .ToListAsync(cancellationToken);
+
+            foreach (long[] slice in ids.Chunk(ExportSlice))
+            {
+                List<long> wanted = slice.ToList();
+                List<FormResponseRow> rows = await ToRowsAsync(_db.FormResponses.AsNoTracking()
+                    .Where(r => EF.Parameter(wanted).Contains(r.ResponseId))
+                    .OrderByDescending(r => r.SubmittedDate).ThenByDescending(r => r.ResponseId), cancellationToken);
+                yield return rows.ConvertAll(r => Row(r, fields, choices, campaigns));
+            }
+        }
+
+        private static object?[] Row(
+            FormResponseRow r, List<string> fields, Dictionary<string, Dictionary<string, string>> choices, Dictionary<int, string> campaigns)
+        {
+            bool byAgent = r.SubmittedBy == "Agent";
+            var row = new object?[9 + fields.Count];
+            row[0] = r.ReferenceId;
+            row[1] = r.SubmittedDate;
+            row[2] = byAgent ? "Agent" : "Candidate";
+            row[3] = r.AgentId;
+            // On a call the device is the agent's computer, which says nothing about the candidate.
+            row[4] = byAgent ? null : r.Device;
+            row[5] = new ExcelStatus(OutcomeLabel(r.Disposition), r.Disposition == ResponseDisposition.Completed ? ExcelTone.Good : ExcelTone.Warning);
+            row[6] = r.StateName;
+            row[7] = SmsTemplateLanguageRule.NameOf(r.Language);
+            row[8] = campaigns.GetValueOrDefault(r.CampaignId) ?? $"Campaign {r.CampaignId}";
+            for (int i = 0; i < fields.Count; i++)
+            {
+                row[9 + i] = FieldWords.Cell(r.Values.GetValueOrDefault(fields[i]), fields[i], choices);
+            }
+
+            return row;
+        }
+
+        /// <summary>"TrainingNotConfirmed" → "Training not confirmed", as on the page.</summary>
+        private static string OutcomeLabel(string disposition) => FieldWords.Key(disposition);
+
+        /// <summary>The filters in words, for the file's second sheet.</summary>
+        private async Task<List<(string, string)>> DescribeAsync(
+            string formName, string? version, FormResponseQueryRequest request,
+            Dictionary<string, Dictionary<string, string>> choices, CancellationToken cancellationToken)
+        {
+            string outcome = request.Disposition?.Trim() ?? string.Empty;
+            var filters = new List<(string, string)>
+            {
+                ("Form", string.IsNullOrWhiteSpace(version) ? formName : $"{formName} ({version})"),
+                ("Outcome", outcome.Equals("All", StringComparison.OrdinalIgnoreCase) ? "Any outcome"
+                    : OutcomeLabel(ResponseDisposition.Normalize(outcome) ?? (outcome.Length == 0 ? ResponseDisposition.Completed : outcome))),
+            };
+
+            if (request.CampaignId is int campaignId)
+            {
+                filters.Add(("Campaign", await _db.Campaigns.AsNoTracking().Where(c => c.CampaignId == campaignId).Select(c => c.CampaignName)
+                    .FirstOrDefaultAsync(cancellationToken) ?? $"Campaign {campaignId}"));
+            }
+
+            if (request.StateId is int stateId)
+            {
+                filters.Add(("State", await _db.States.AsNoTracking().Where(s => s.StateId == stateId).Select(s => s.StateName)
+                    .FirstOrDefaultAsync(cancellationToken) ?? $"State {stateId}"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.SubmittedBy))
+            {
+                filters.Add(("Submitted by", request.SubmittedBy.Trim()));
+            }
+
+            if (request.FromDate is DateTime from)
+            {
+                filters.Add(("From", from.ToString("dd MMM yyyy, HH:mm", CultureInfo.InvariantCulture)));
+            }
+
+            if (request.ToDate is DateTime to)
+            {
+                filters.Add(("To", to.ToString("dd MMM yyyy, HH:mm", CultureInfo.InvariantCulture)));
+            }
+
+            foreach (FormResponseFilter f in request.Filters ?? new List<FormResponseFilter>())
+            {
+                if (!string.IsNullOrWhiteSpace(f.Field))
+                {
+                    string field = f.Field.Trim();
+                    filters.Add((FieldWords.Key(field), PiiMasking.HideContacts(FieldWords.Answer(f.Value, field, choices)) ?? "(blank)"));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Search))
+            {
+                filters.Add(("Search text", PiiMasking.HideContacts(request.Search.Trim())!));
+            }
+
+            return filters;
         }
 
         public async Task<ServiceResult<FormResponseStats>> GetStatsAsync(
@@ -200,7 +391,7 @@ namespace SIDH_Api.Services
             IQueryable<FormResponse> matchingQuery = BuildFilteredQuery(formId, request);
             int matching = await matchingQuery.CountAsync(cancellationToken);
 
-            List<AnswerCount> answers = await CountAnswersAsync(matchingQuery, null, cancellationToken);
+            List<AnswerCount> answers = await CountAnswersAsync(Answered(matchingQuery), cancellationToken);
             List<FieldBreakdown> fields = AnswerBreakdown.Build(
                 answers, FormQuestions.Read(await ReadFormAsync(formId, cancellationToken)));
 
@@ -274,29 +465,54 @@ namespace SIDH_Api.Services
                 return ServiceResult<PagedResult<FieldValueCount>>.Fail("Choose a question.", StatusCodes.Status400BadRequest);
             }
 
+            string field = request.Field.Trim();
             List<AnswerCount> answers = await CountAnswersAsync(
-                BuildFilteredQuery(formId, request), request.Field.Trim(), cancellationToken);
+                Answered(BuildFilteredQuery(formId, request)).Where(d => d.FieldName == field), cancellationToken);
             return ServiceResult<PagedResult<FieldValueCount>>.Ok(
                 AnswerBreakdown.Find(answers, request.Find, request.Page, request.PageSize));
         }
 
-        /// <summary>How often each answer was given, for one question or for all of them.</summary>
+        private static IQueryable<FormResponseDetail> Answered(IQueryable<FormResponse> responses) => responses
+            .SelectMany(r => r.FormResponseDetails)
+            .Where(d => d.FieldValue != null && d.FieldValue != "");
+
+        /// <summary>
+        /// How often each answer was given. The database compares the start of each answer, which is fast (see
+        /// <see cref="AnswerGrouping"/>); answers longer than that are read again and counted on their full text.
+        /// </summary>
         private static async Task<List<AnswerCount>> CountAnswersAsync(
-            IQueryable<FormResponse> responses, string? field, CancellationToken cancellationToken)
+            IQueryable<FormResponseDetail> details, CancellationToken cancellationToken)
         {
-            IQueryable<FormResponseDetail> details = responses
-                .SelectMany(r => r.FormResponseDetails)
-                .Where(d => d.FieldValue != null && d.FieldValue != "");
-            if (field is not null)
+            var rows = await details
+                .GroupBy(d => new { d.FieldName, Start = AnswerGrouping.Short(d.FieldValue) })
+                .Select(g => new
+                {
+                    g.Key.FieldName,
+                    g.Key.Start,
+                    Count = g.Count(),
+                    Longer = g.Count(d => EF.Functions.DataLength(d.FieldValue) > AnswerGrouping.ShortBytes),
+                })
+                .GroupedByHash()
+                .ToListAsync(cancellationToken);
+
+            List<AnswerCount> answers = rows
+                .Where(x => x.Count > x.Longer)
+                .Select(x => new AnswerCount(x.FieldName, x.Start ?? string.Empty, x.Count - x.Longer))
+                .ToList();
+
+            List<string> withLonger = rows.Where(x => x.Longer > 0).Select(x => x.FieldName).Distinct().ToList();
+            if (withLonger.Count > 0)
             {
-                details = details.Where(d => d.FieldName == field);
+                var longer = await details
+                    .Where(d => withLonger.Contains(d.FieldName)
+                                && EF.Functions.DataLength(d.FieldValue) > AnswerGrouping.ShortBytes)
+                    .GroupBy(d => new { d.FieldName, d.FieldValue })
+                    .Select(g => new { g.Key.FieldName, g.Key.FieldValue, Count = g.Count() })
+                    .ToListAsync(cancellationToken);
+                answers.AddRange(longer.Select(x => new AnswerCount(x.FieldName, x.FieldValue!, x.Count)));
             }
 
-            var rows = await details
-                .GroupBy(d => new { d.FieldName, d.FieldValue })
-                .Select(g => new { g.Key.FieldName, g.Key.FieldValue, Count = g.Count() })
-                .ToListAsync(cancellationToken);
-            return rows.ConvertAll(x => new AnswerCount(x.FieldName, x.FieldValue!, x.Count));
+            return answers;
         }
 
         /// <summary>The form's HTML file, or null when it cannot be read.</summary>

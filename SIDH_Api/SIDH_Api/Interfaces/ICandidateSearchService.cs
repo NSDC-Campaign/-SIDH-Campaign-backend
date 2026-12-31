@@ -1,5 +1,6 @@
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Candidates;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Interfaces
 {
@@ -18,10 +19,7 @@ namespace SIDH_Api.Interfaces
         /// <summary>The campaigns to choose from, newest first.</summary>
         Task<List<CandidateCampaignOption>> GetCampaignsAsync(CancellationToken cancellationToken = default);
 
-        /// <summary>Checks a download before anything is written: the filters, and that it is not too long.</summary>
-        Task<ServiceResult<bool>> CheckExportAsync(CandidateSearchQuery query, CancellationToken cancellationToken = default);
-
-        /// <summary>Writes the matching rows as CSV, a slice at a time, so a long list never sits in memory. Returns the row count.</summary>
-        Task<int> WriteCsvAsync(CandidateSearchQuery query, TextWriter writer, CancellationToken cancellationToken = default);
+        /// <summary>The matching rows with the same filters, ready to be written as an Excel file, read a slice at a time.</summary>
+        Task<ServiceResult<ExportPlan>> PlanExportAsync(CandidateSearchQuery query, CancellationToken cancellationToken = default);
     }
 }

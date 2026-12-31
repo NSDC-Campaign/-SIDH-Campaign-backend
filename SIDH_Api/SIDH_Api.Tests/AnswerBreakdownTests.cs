@@ -185,7 +185,7 @@ namespace SIDH_Api.Tests
             var audit = Substitute.For<IAuditService>();
             responses.GetAnswersAsync(5, Arg.Any<FormAnswersRequest>(), Arg.Any<CancellationToken>())
                 .Returns(ServiceResult<PagedResult<FieldValueCount>>.Ok(new PagedResult<FieldValueCount>(new List<FieldValueCount>(), 1, 100, 42)));
-            var controller = new FormResponsesController(responses, audit)
+            var controller = new FormResponsesController(responses, audit, Substitute.For<SIDH_Api.Services.Exports.IListExporter>())
             {
                 ControllerContext = new ControllerContext
                 {

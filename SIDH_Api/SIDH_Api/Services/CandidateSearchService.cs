@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using SIDH_Api.DTOs;
@@ -7,6 +8,7 @@ using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Integrations.Sidh;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Services
 {
@@ -17,7 +19,6 @@ namespace SIDH_Api.Services
     /// </remarks>
     public sealed class CandidateSearchService : ICandidateSearchService
     {
-        public const int MaxExportRows = 200000;
         public const int MaxPageSize = 100;
         public const int MaxCampaignOptions = 500;
 
@@ -33,12 +34,14 @@ namespace SIDH_Api.Services
         private readonly SidhContext _db;
         private readonly IStateService _states;
         private readonly IMemoryCache _cache;
+        private readonly IListExporter _exporter;
 
-        public CandidateSearchService(SidhContext db, IStateService states, IMemoryCache cache)
+        public CandidateSearchService(SidhContext db, IStateService states, IMemoryCache cache, IListExporter exporter)
         {
             _db = db;
             _states = states;
             _cache = cache;
+            _exporter = exporter;
         }
 
         /// <summary>One matching row of a source table. No campaign for people who were not contacted.</summary>
@@ -123,61 +126,102 @@ namespace SIDH_Api.Services
 
         // ------------------------------------------------------------------ download
 
-        public async Task<ServiceResult<bool>> CheckExportAsync(CandidateSearchQuery query, CancellationToken cancellationToken = default)
+        public async Task<ServiceResult<ExportPlan>> PlanExportAsync(CandidateSearchQuery query, CancellationToken cancellationToken = default)
         {
             if (CandidateStatus.Check(query) is { } problem)
             {
-                return ServiceResult<bool>.Fail(problem);
+                return ServiceResult<ExportPlan>.Fail(problem);
             }
 
             _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
             Filter filter = await ReadFilterAsync(query, cancellationToken);
 
             // Counts no further than one past the limit.
-            bool tooLong = filter.Status is CandidateStatus.NotContacted or null
-                ? await People(filter).Take(MaxExportRows + 1).CountAsync(cancellationToken) > MaxExportRows
-                : await Entries(filter).Take(MaxExportRows + 1).CountAsync(cancellationToken) > MaxExportRows;
-            return tooLong
-                ? ServiceResult<bool>.Fail("This list has more than 2 lakh rows. Choose a state, a campaign or shorter dates, and download it in parts.")
-                : ServiceResult<bool>.Ok(true);
+            int limit = _exporter.MaxRows + 1;
+            int count = filter.Status is CandidateStatus.NotContacted or null
+                ? await People(filter).Take(limit).CountAsync(cancellationToken)
+                : await Entries(filter).Take(limit).CountAsync(cancellationToken);
+
+            return ServiceResult<ExportPlan>.Ok(new ExportPlan
+            {
+                Title = "Candidates",
+                SheetName = "Candidates",
+                FileName = "candidates" + (filter.Status is { } s ? "-" + StatusName(s).ToLowerInvariant().Replace(' ', '-') : string.Empty),
+                Columns = new ExcelColumn[]
+                {
+                    new("Reference ID", 24), new("State", 24), new("Status", 18), new("Campaign", 34), new("Channel", 16),
+                    new("Reason", 34), new("Detail", 48), new("Date (IST)", 24),
+                },
+                Filters = await DescribeAsync(query, cancellationToken),
+                RowCount = count,
+                ReadSlices = token => ReadSlicesAsync(filter, token),
+            });
         }
 
-        public async Task<int> WriteCsvAsync(CandidateSearchQuery query, TextWriter writer, CancellationToken cancellationToken = default)
+        private async IAsyncEnumerable<IReadOnlyList<object?[]>> ReadSlicesAsync(
+            Filter filter, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            _db.Database.SetCommandTimeout(QueryTimeoutSeconds);
-            Filter filter = await ReadFilterAsync(query, cancellationToken);
-            await writer.WriteLineAsync("ReferenceId,State,Status,Campaign,Channel,Reason,Detail,DateIst".AsMemory(), cancellationToken);
-
             // The search runs once; the reference IDs alone are small. The details follow a slice at a time.
-            int written = 0;
-            List<string> people = await People(filter).OrderBy(r => r).Take(MaxExportRows).ToListAsync(cancellationToken);
+            List<string> people = await People(filter).OrderBy(r => r).Take(_exporter.MaxRows).ToListAsync(cancellationToken);
             foreach (string[] slice in people.Chunk(ExportSlice))
             {
+                var rows = new List<object?[]>(slice.Length);
                 foreach (CandidateRow row in await LoadRowsAsync(filter, slice.ToList(), cancellationToken))
                 {
                     if (row.Entries.Count == 0)
                     {
-                        await WriteLineAsync(row, null);
+                        rows.Add(Row(row, null));
                     }
 
-                    foreach (CandidateEntry entry in row.Entries)
-                    {
-                        await WriteLineAsync(row, entry);
-                    }
+                    rows.AddRange(row.Entries.Select(entry => Row(row, entry)));
                 }
+
+                yield return rows;
             }
 
-            await writer.FlushAsync(cancellationToken);
-            return written;
-
-            async Task WriteLineAsync(CandidateRow row, CandidateEntry? entry)
+            static object?[] Row(CandidateRow row, CandidateEntry? entry) => new object?[]
             {
-                string when = entry?.When is { } at ? (at + IstOffset).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : string.Empty;
-                await writer.WriteLineAsync(string.Join(',',
-                    Cell(row.ReferenceId), Cell(row.State), Cell(entry?.StatusLabel ?? "Not contacted yet"), Cell(entry?.Campaign),
-                    Cell(entry?.Channel), Cell(entry?.Reason), Cell(entry?.Detail), Cell(when)).AsMemory(), cancellationToken);
-                written++;
+                row.ReferenceId, row.State,
+                entry is null ? new ExcelStatus("Not contacted yet", ExcelTone.Neutral) : new ExcelStatus(entry.StatusLabel, entry.Status switch
+                {
+                    CandidateStatus.Responded => ExcelTone.Good,
+                    CandidateStatus.Skipped => ExcelTone.Warning,
+                    _ => ExcelTone.Neutral,
+                }),
+                entry?.Campaign, entry?.Channel, entry?.Reason, entry?.Detail, entry?.When,
+            };
+        }
+
+        private static string StatusName(string status) => status switch
+        {
+            CandidateStatus.SmsSent => "SMS sent",
+            CandidateStatus.NotResponded => "Not responded",
+            CandidateStatus.NotContacted => "Not contacted yet",
+            _ => status,
+        };
+
+        /// <summary>The filters in words, for the file's second sheet.</summary>
+        private async Task<List<(string, string)>> DescribeAsync(CandidateSearchQuery q, CancellationToken cancellationToken)
+        {
+            var filters = new List<(string, string)>();
+            if (q.Status is { } status) filters.Add(("Status", StatusName(status)));
+            if (q.Reason is { } reason) filters.Add(("Reason", SkipReason.Label(reason)));
+            if (q.StateId is { } stateId)
+            {
+                IReadOnlyDictionary<string, int> states = await _states.GetStateIdMapAsync(cancellationToken);
+                filters.Add(("State", states.FirstOrDefault(s => s.Value == stateId).Key ?? stateId.ToString(CultureInfo.InvariantCulture)));
             }
+
+            if (q.CampaignId is { } campaignId)
+            {
+                filters.Add(("Campaign", await _db.Campaigns.AsNoTracking().Where(c => c.CampaignId == campaignId).Select(c => c.CampaignName)
+                    .FirstOrDefaultAsync(cancellationToken) ?? campaignId.ToString(CultureInfo.InvariantCulture)));
+            }
+
+            if (q.From is { } from) filters.Add(("From", from.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)));
+            if (q.To is { } to) filters.Add(("To", to.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)));
+            if (q.Search is { } search) filters.Add(("Reference ID starts with", search));
+            return filters;
         }
 
         // ------------------------------------------------------------------ the filters as queries
@@ -433,17 +477,5 @@ namespace SIDH_Api.Services
         /// <summary>Midnight in India at the start of a day, as UTC.</summary>
         private static DateTime? IndianMidnight(DateOnly? day) =>
             day is { } d ? DateTime.SpecifyKind(d.ToDateTime(TimeOnly.MinValue) - IstOffset, DateTimeKind.Utc) : null;
-
-        /// <summary>One CSV value; a leading = + - @ is made harmless for spreadsheet programs.</summary>
-        public static string Cell(string? value)
-        {
-            string v = value ?? string.Empty;
-            if (v.Length > 0 && "=+-@\t\r".Contains(v[0]))
-            {
-                v = "'" + v;
-            }
-
-            return "\"" + v.Replace("\"", "\"\"") + "\"";
-        }
     }
 }

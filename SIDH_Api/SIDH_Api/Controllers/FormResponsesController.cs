@@ -4,6 +4,7 @@ using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.FormResponses;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Controllers
 {
@@ -18,11 +19,13 @@ namespace SIDH_Api.Controllers
     {
         private readonly IFormResponseService _responses;
         private readonly IAuditService _audit;
+        private readonly IListExporter _exporter;
 
-        public FormResponsesController(IFormResponseService responses, IAuditService audit)
+        public FormResponsesController(IFormResponseService responses, IAuditService audit, IListExporter exporter)
         {
             _responses = responses;
             _audit = audit;
+            _exporter = exporter;
         }
 
         /// <summary>Distinct fields + values for a form — powers dynamic columns and filters.</summary>
@@ -49,6 +52,25 @@ namespace SIDH_Api.Controllers
             }
 
             return ToActionResult(result);
+        }
+
+        /// <summary>Every response the filters match, as an Excel file. The paging of the request is ignored.</summary>
+        [HttpPost("{formId:int}/responses/export")]
+        [Authorize(Policy = AccessPolicies.DataExport)]
+        public async Task<IActionResult> Export(int formId, [FromBody] FormResponseQueryRequest request, CancellationToken cancellationToken)
+        {
+            FormResponseQueryRequest query = request ?? new FormResponseQueryRequest();
+            ServiceResult<ExportPlan> plan = await _responses.PlanExportAsync(formId, query, cancellationToken);
+            if (!plan.Success || plan.Data is null)
+            {
+                return ToActionResult(plan);
+            }
+
+            string how = (query.Filters is { Count: > 0 } f ? $"; {f.Count} filter(s)" : string.Empty)
+                + (string.IsNullOrWhiteSpace(query.Search) ? string.Empty : "; text search");
+            ServiceResult<int> sent = await _exporter.SendAsync(plan.Data, Response,
+                what => ReadAudit.RecordAsync(_audit, User, ReadAudit.ExportFormResponses, "Form", formId, what + how), cancellationToken);
+            return sent.Success ? new EmptyResult() : ToActionResult(sent);
         }
 
         /// <summary>Completion dashboard: sent vs submitted counts + per-field breakdown for the filters.</summary>

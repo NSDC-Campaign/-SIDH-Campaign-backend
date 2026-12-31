@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SIDH_Api.DTOs;
@@ -10,13 +9,13 @@ using SIDH_Api.Helpers;
 using SIDH_Api.Integrations.Sidh;
 using SIDH_Api.Integrations.Smartflo;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Services
 {
     public class NumberFlagService : INumberFlagService
     {
         private const string EntityName = "NumberFlag";
-        private const int MaxExportRows = 20000;
 
         /// <summary>Said when SIDH did not answer: the flags are listed, but without the candidates' states.</summary>
         public const string StatesUnavailable = "SIDH did not answer in time, so the candidates' states are not shown. The flags themselves are complete.";
@@ -218,34 +217,86 @@ namespace SIDH_Api.Services
                 new PagedResult<NumberFlagResponse>(items, query.Page, query.PageSize, all.Data.Count), all.Message);
         }
 
-        public async Task<ServiceResult<string>> ExportCsvAsync(NumberFlagQueryParameters query, int userId, CancellationToken cancellationToken = default)
+        public async Task<ServiceResult<ExportPlan>> PlanExportAsync(NumberFlagQueryParameters query, CancellationToken cancellationToken = default)
         {
-            // The export is for getting numbers corrected, so only flags still in force go in it.
-            query.IncludeCleared = false;
             ServiceResult<List<NumberFlagResponse>> all = await LoadAsync(query, cancellationToken);
             if (!all.Success || all.Data is null)
             {
-                return ServiceResult<string>.Fail(all.Message ?? "Could not export the flags.", all.StatusCode);
+                return ServiceResult<ExportPlan>.Fail(all.Message ?? "Could not export the flags.", all.StatusCode);
             }
 
-            var csv = new StringBuilder();
-            csv.AppendLine("ReferenceId,State,Reason,FlaggedOnIst,Campaign,Evidence");
-            foreach (NumberFlagResponse f in all.Data.Take(MaxExportRows))
+            var columns = new List<ExcelColumn>
             {
-                csv.Append(Cell(f.ReferenceId)).Append(',')
-                    .Append(Cell(f.State ?? (f.InSidh ? string.Empty : "(no longer in SIDH)"))).Append(',')
-                    .Append(Cell(f.ReasonLabel)).Append(',')
-                    .Append(Cell(f.FlaggedDate.AddMinutes(AnalyticsRules.IstOffsetMinutes).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))).Append(',')
-                    .Append(Cell(f.CampaignName ?? f.CampaignId?.ToString(CultureInfo.InvariantCulture))).Append(',')
-                    .Append(Cell(f.Detail))
-                    .AppendLine();
+                new("Reference ID", 24), new("State", 24), new("Reason", 18), new("Found on (IST)", 24), new("Campaign", 34), new("Evidence", 34),
+            };
+            if (query.IncludeCleared)
+            {
+                columns.AddRange(new ExcelColumn[] { new("Status", 14), new("Cleared on (IST)", 24), new("Why it was cleared", 44) });
             }
 
-            // An export takes reference IDs off the platform, so it is recorded (with the count, never the IDs).
-            await _audit.LogAsync(userId, "ExportNumberFlags", EntityName, null, CancellationToken.None,
-                $"{Math.Min(all.Data.Count, MaxExportRows)} row(s)");
+            var filters = new List<(string, string)>();
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                filters.Add(("Reference ID contains", query.Search.Trim()));
+            }
 
-            return ServiceResult<string>.Ok(csv.ToString());
+            if (query.StateId is int stateId)
+            {
+                filters.Add(("State", await _db.States.AsNoTracking().Where(s => s.StateId == stateId).Select(s => s.StateName)
+                    .FirstOrDefaultAsync(cancellationToken) ?? stateId.ToString(CultureInfo.InvariantCulture)));
+            }
+
+            if (NumberFlagReason.Values.FirstOrDefault(v => string.Equals(v, query.Reason?.Trim(), StringComparison.OrdinalIgnoreCase)) is { } reason)
+            {
+                filters.Add(("Reason", NumberFlagReason.Label(reason)));
+            }
+
+            if (query.IncludeCleared)
+            {
+                filters.Add(("Cleared flags", "Included"));
+            }
+
+            return ServiceResult<ExportPlan>.Ok(new ExportPlan
+            {
+                Title = "Numbers to fix",
+                SheetName = "Numbers to fix",
+                FileName = "numbers-to-fix",
+                Columns = columns,
+                Filters = filters,
+                Note = all.Message == StatesUnavailable ? StatesUnavailable : null,
+                RowCount = all.Data.Count,
+                ReadSlices = _ => Slices(all.Data, query.IncludeCleared),
+            });
+
+            static async IAsyncEnumerable<IReadOnlyList<object?[]>> Slices(List<NumberFlagResponse> flags, bool withCleared)
+            {
+                await Task.CompletedTask;
+                foreach (NumberFlagResponse[] slice in flags.Chunk(5000))
+                {
+                    yield return slice.Select(f => Row(f, withCleared)).ToList();
+                }
+            }
+        }
+
+        private static object?[] Row(NumberFlagResponse f, bool withCleared)
+        {
+            var row = new List<object?>
+            {
+                f.ReferenceId,
+                f.State ?? (f.InSidh ? null : "(no longer in SIDH)"),
+                new ExcelStatus(f.ReasonLabel, f.ClearedDate is null ? ExcelTone.Bad : ExcelTone.Neutral),
+                f.FlaggedDate,
+                f.CampaignName ?? (f.CampaignId is int id ? $"Campaign {id}" : null),
+                f.Detail,
+            };
+            if (withCleared)
+            {
+                row.Add(f.ClearedDate is null ? new ExcelStatus("To fix", ExcelTone.Warning) : new ExcelStatus("Cleared", ExcelTone.Good));
+                row.Add(f.ClearedDate);
+                row.Add(f.ClearedNote);
+            }
+
+            return row.ToArray();
         }
 
         // ------------------------------------------------------------------ helpers
@@ -336,18 +387,6 @@ namespace SIDH_Api.Services
             return candidates is null
                 ? ServiceResult<List<NumberFlagResponse>>.Ok(list, StatesUnavailable)
                 : ServiceResult<List<NumberFlagResponse>>.Ok(list);
-        }
-
-        /// <summary>A CSV cell, quoted, with spreadsheet formula characters neutralised.</summary>
-        private static string Cell(string? value)
-        {
-            string v = value ?? string.Empty;
-            if (v.Length > 0 && "=+-@\t\r".Contains(v[0]))
-            {
-                v = "'" + v;
-            }
-
-            return "\"" + v.Replace("\"", "\"\"") + "\"";
         }
 
         private static string? Clip(string? value, int max)

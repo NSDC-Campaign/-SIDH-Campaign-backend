@@ -50,7 +50,7 @@ namespace SIDH_Api.Tests
             var audit = Substitute.For<IAuditService>();
             responses.QueryAsync(4, Arg.Any<FormResponseQueryRequest>(), Arg.Any<CancellationToken>())
                 .Returns(ServiceResult<PagedResult<FormResponseRow>>.Ok(new PagedResult<FormResponseRow>(new List<FormResponseRow>(), 3, 20, 57)));
-            var controller = new FormResponsesController(responses, audit) { ControllerContext = ContextFor("9") };
+            var controller = new FormResponsesController(responses, audit, Substitute.For<SIDH_Api.Services.Exports.IListExporter>()) { ControllerContext = ContextFor("9") };
 
             IActionResult result = await controller.Query(4, new FormResponseQueryRequest
             {
@@ -75,7 +75,7 @@ namespace SIDH_Api.Tests
             var audit = Substitute.For<IAuditService>();
             responses.QueryAsync(Arg.Any<int>(), Arg.Any<FormResponseQueryRequest>(), Arg.Any<CancellationToken>())
                 .Returns(ServiceResult<PagedResult<FormResponseRow>>.Fail("Form not found", 404));
-            var controller = new FormResponsesController(responses, audit) { ControllerContext = ContextFor("9") };
+            var controller = new FormResponsesController(responses, audit, Substitute.For<SIDH_Api.Services.Exports.IListExporter>()) { ControllerContext = ContextFor("9") };
 
             await controller.Query(99, new FormResponseQueryRequest(), CancellationToken.None);
 

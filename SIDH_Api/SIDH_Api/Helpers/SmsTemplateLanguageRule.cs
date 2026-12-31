@@ -37,6 +37,11 @@ namespace SIDH_Api.Helpers
             ["ur"] = ("Urdu", 0x0600, 0x06FF),
         };
 
+        /// <summary>"hi" → "Hindi"; a code that is not known is returned in capitals, and null stays null.</summary>
+        public static string? NameOf(string? code) =>
+            string.IsNullOrWhiteSpace(code) ? null
+            : Letters.TryGetValue(code.Trim(), out var language) ? language.Name : code.Trim().ToUpperInvariant();
+
         /// <summary>The language code a template's name ends in, or null when it does not end in a known one.</summary>
         public static string? FromName(string? templateName)
         {

@@ -32,7 +32,8 @@ builder.Services.AddDbContext<SidhContext>(options =>
         options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"),
             // Retry Azure SQL's brief faults (failover, a paused database resuming, a slow connection open) instead of
             // failing the request. Blocks with their own transaction run through CreateExecutionStrategy().
-            sql => sql.ExecutionStrategy(dependencies => new SqlRetryStrategy(dependencies))));
+            sql => sql.ExecutionStrategy(dependencies => new SqlRetryStrategy(dependencies)))
+        .AddInterceptors(new HashGroupInterceptor()));
 
 // Bind JWT settings and register auth services.
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
@@ -78,6 +79,9 @@ builder.Services.AddScoped<ICampaignAudienceService, CampaignAudienceService>();
 builder.Services.AddScoped<ICampaignRecipientService, CampaignRecipientService>();
 builder.Services.AddScoped<ICampaignSkipService, CampaignSkipService>();
 builder.Services.AddScoped<ICandidateSearchService, CandidateSearchService>();
+// Excel downloads of the lists: row limit in the Export section, one large export at a time.
+builder.Services.Configure<SIDH_Api.Services.Exports.ExportSettings>(builder.Configuration.GetSection("Export"));
+builder.Services.AddSingleton<SIDH_Api.Services.Exports.IListExporter, SIDH_Api.Services.Exports.ListExporter>();
 builder.Services.AddScoped<IFormService, FormService>();
 builder.Services.AddScoped<IFormResponseService, FormResponseService>();
 builder.Services.AddScoped<IStateService, StateService>();
@@ -257,6 +261,8 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(allowedOrigins)
             .WithHeaders(allowedHeaders)
             .WithMethods("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+            // Lets the website read the name of a downloaded file.
+            .WithExposedHeaders("Content-Disposition")
             .SetPreflightMaxAge(TimeSpan.FromMinutes(10)));
 });
 

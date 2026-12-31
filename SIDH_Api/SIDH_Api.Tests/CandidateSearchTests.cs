@@ -61,13 +61,6 @@ namespace SIDH_Api.Tests
         }
 
         [Theory]
-        [InlineData("=1+1", "\"'=1+1\"")]
-        [InlineData("No \"yet\", sorry", "\"No \"\"yet\"\", sorry\"")]
-        [InlineData(null, "\"\"")]
-        public void A_csv_value_is_quoted_and_cannot_run_as_a_formula(string? value, string expected) =>
-            Assert.Equal(expected, CandidateSearchService.Cell(value));
-
-        [Theory]
         [InlineData(CampaignChannel.Sms, "SMS sent")]
         [InlineData(CampaignChannel.AgentAssisted, "Sent to dialer")]
         public void Contact_is_named_by_its_channel(string channel, string expected) =>

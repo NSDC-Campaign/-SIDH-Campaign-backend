@@ -1,5 +1,4 @@
-using System.Globalization;
-using System.Text;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Campaigns;
@@ -7,13 +6,15 @@ using SIDH_Api.DTOs.Common;
 using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Services
 {
     /// <inheritdoc cref="ICampaignSkipService"/>
     public sealed class CampaignSkipService : ICampaignSkipService
     {
-        public const int MaxExportRows = 200000;
+        /// <summary>Rows read at a time while an export is written.</summary>
+        private const int ExportSlice = 5000;
 
         /// <summary>Rows looked up and saved in one go.</summary>
         private const int Slice = 1000;
@@ -21,18 +22,14 @@ namespace SIDH_Api.Services
         /// <summary>A repeat of the same reason only moves the date on when the last one is older than this.</summary>
         private static readonly TimeSpan RefreshAfter = TimeSpan.FromHours(1);
 
-        private static readonly TimeSpan IstOffset = TimeSpan.FromMinutes(330);
-
         private readonly SidhContext _db;
         private readonly IServiceScopeFactory _scopes;
-        private readonly IAuditService _audit;
         private readonly ILogger<CampaignSkipService> _logger;
 
-        public CampaignSkipService(SidhContext db, IServiceScopeFactory scopes, IAuditService audit, ILogger<CampaignSkipService> logger)
+        public CampaignSkipService(SidhContext db, IServiceScopeFactory scopes, ILogger<CampaignSkipService> logger)
         {
             _db = db;
             _scopes = scopes;
-            _audit = audit;
             _logger = logger;
         }
 
@@ -159,37 +156,78 @@ namespace SIDH_Api.Services
             return ServiceResult<PagedResult<CampaignSkipRow>>.Ok(new PagedResult<CampaignSkipRow>(items, page, pageSize, total));
         }
 
-        public async Task<ServiceResult<string>> ExportCsvAsync(
-            int campaignId, string? reason, int userId, CancellationToken cancellationToken = default)
+        public async Task<ServiceResult<ExportPlan>> PlanExportAsync(
+            int campaignId, CampaignSkipQueryParameters query, CancellationToken cancellationToken = default)
         {
-            if (!await _db.Campaigns.AsNoTracking().AnyAsync(c => c.CampaignId == campaignId, cancellationToken))
+            string? campaign = await _db.Campaigns.AsNoTracking()
+                .Where(c => c.CampaignId == campaignId)
+                .Select(c => c.CampaignName)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (campaign is null)
             {
-                return ServiceResult<string>.Fail("Campaign not found.", StatusCodes.Status404NotFound);
+                return ServiceResult<ExportPlan>.Fail("Campaign not found.", StatusCodes.Status404NotFound);
             }
 
-            List<CampaignSkipRow> rows = await ToRows(Filtered(campaignId, reason, null)
-                    .OrderBy(s => s.Reason).ThenBy(s => s.ReferenceId)
-                    .Take(MaxExportRows))
-                .ToListAsync(cancellationToken);
+            Dictionary<string, int> byReason = (await Filtered(campaignId, query.Reason, query.Search)
+                    .GroupBy(s => s.Reason)
+                    .Select(g => new { Reason = g.Key, Count = g.Count() })
+                    .ToListAsync(cancellationToken))
+                .ToDictionary(r => r.Reason, r => r.Count, StringComparer.Ordinal);
+            List<string> reasons = SkipReason.All.Concat(byReason.Keys.Where(r => !SkipReason.IsKnown(r))).Where(byReason.ContainsKey).ToList();
 
-            var csv = new StringBuilder();
-            csv.AppendLine("ReferenceId,State,Reason,Detail,Channel,SkippedOnIst");
-            foreach (CampaignSkipRow r in rows)
+            var filters = new List<(string, string)> { ("Campaign", campaign) };
+            if (SkipReason.All.FirstOrDefault(r => string.Equals(r, query.Reason?.Trim(), StringComparison.OrdinalIgnoreCase)) is { } reason)
             {
-                csv.Append(Cell(r.ReferenceId)).Append(',')
-                    .Append(Cell(r.State)).Append(',')
-                    .Append(Cell(SkipReason.Label(r.Reason))).Append(',')
-                    .Append(Cell(r.Detail)).Append(',')
-                    .Append(Cell(r.Channel)).Append(',')
-                    .Append(Cell((r.SkippedAt + IstOffset).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)))
-                    .AppendLine();
+                filters.Add(("Reason", SkipReason.Label(reason)));
             }
 
-            // An export takes reference IDs off the platform, so it is recorded (with the count, never the IDs).
-            await _audit.LogAsync(userId, "ExportSkippedCandidates", "Campaign", campaignId.ToString(CultureInfo.InvariantCulture),
-                CancellationToken.None, $"{rows.Count} row(s)");
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                filters.Add(("Reference ID contains", query.Search.Trim()));
+            }
 
-            return ServiceResult<string>.Ok(csv.ToString());
+            return ServiceResult<ExportPlan>.Ok(new ExportPlan
+            {
+                Title = "Skipped candidates",
+                SheetName = "Skipped candidates",
+                FileName = $"campaign-{campaignId}-skipped",
+                Columns = new ExcelColumn[]
+                {
+                    new("Reference ID", 24), new("State", 24), new("Reason", 34), new("Detail", 48), new("Channel", 16), new("Skipped on (IST)", 24),
+                },
+                Filters = filters,
+                RowCount = byReason.Values.Sum(),
+                ReadSlices = token => ReadSlicesAsync(campaignId, reasons, query.Search, token),
+            });
+        }
+
+        /// <summary>Reason by reason, each in reference ID order, continuing after the last ID read (an index covers that).</summary>
+        private async IAsyncEnumerable<IReadOnlyList<object?[]>> ReadSlicesAsync(
+            int campaignId, List<string> reasons, string? search, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            foreach (string reason in reasons)
+            {
+                string last = string.Empty;
+                List<CampaignSkipRow> rows;
+                do
+                {
+                    string after = last;
+                    rows = await ToRows(Filtered(campaignId, null, search)
+                            .Where(s => s.Reason == reason && string.Compare(s.ReferenceId, after) > 0)
+                            .OrderBy(s => s.ReferenceId)
+                            .Take(ExportSlice))
+                        .OrderBy(r => r.ReferenceId)
+                        .ToListAsync(cancellationToken);
+                    if (rows.Count == 0)
+                    {
+                        break;
+                    }
+
+                    yield return rows.ConvertAll(r => new object?[] { r.ReferenceId, r.State, SkipReason.Label(r.Reason), r.Detail, r.Channel, r.SkippedAt });
+                    last = rows[^1].ReferenceId;
+                }
+                while (rows.Count == ExportSlice);
+            }
         }
 
         public async Task<CampaignSkipSummary> CountByReasonAsync(
@@ -278,17 +316,6 @@ namespace SIDH_Api.Services
 
             summary.Total = summary.Reasons.Sum(r => r.Count);
             return summary;
-        }
-
-        private static string Cell(string? value)
-        {
-            string v = value ?? string.Empty;
-            if (v.Length > 0 && "=+-@\t\r".Contains(v[0]))
-            {
-                v = "'" + v;
-            }
-
-            return "\"" + v.Replace("\"", "\"\"") + "\"";
         }
 
         private static string? Clip(string? value, int max)

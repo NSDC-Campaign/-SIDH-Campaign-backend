@@ -10,6 +10,7 @@ using SIDH_Api.Entities;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
 using SIDH_Api.Services;
+using SIDH_Api.Services.Exports;
 using Xunit;
 
 namespace SIDH_Api.Tests
@@ -76,13 +77,14 @@ namespace SIDH_Api.Tests
 
     public class NumberFlagControllerTests
     {
-        private static NumberFlagsController Create(INumberFlagService service, string userId = "12") => new(service)
+        private static NumberFlagsController Create(INumberFlagService service, IListExporter? exporter = null, IAuditService? audit = null) =>
+            new(service, audit ?? Substitute.For<IAuditService>(), exporter ?? Substitute.For<IListExporter>())
         {
             ControllerContext = new ControllerContext
             {
                 HttpContext = new DefaultHttpContext
                 {
-                    User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, userId) }, "test")),
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "12") }, "test")),
                 },
             },
         };
@@ -101,26 +103,38 @@ namespace SIDH_Api.Tests
         }
 
         [Fact]
-        public async Task The_export_is_a_csv_file_and_records_who_asked()
+        public async Task The_export_follows_the_filters_and_records_who_asked()
         {
+            var query = new NumberFlagQueryParameters { Search = "R-1", IncludeCleared = true };
+            var plan = new ExportPlan
+            {
+                Title = "Numbers to fix", SheetName = "Numbers to fix", FileName = "numbers-to-fix", RowCount = 1,
+                Columns = new[] { new ExcelColumn("Reference ID") }, Filters = Array.Empty<(string, string)>(), ReadSlices = _ => throw new NotSupportedException(),
+            };
             var service = Substitute.For<INumberFlagService>();
-            service.ExportCsvAsync(Arg.Any<NumberFlagQueryParameters>(), 12, Arg.Any<CancellationToken>())
-                .Returns(ServiceResult<string>.Ok("ReferenceId,State\n\"R-1\",\"Assam\"\n"));
+            service.PlanExportAsync(query, Arg.Any<CancellationToken>()).Returns(ServiceResult<ExportPlan>.Ok(plan));
+            var exporter = Substitute.For<IListExporter>();
+            exporter.SendAsync(plan, Arg.Any<HttpResponse>(), Arg.Any<Func<string, Task>>(), Arg.Any<CancellationToken>())
+                .Returns(async call =>
+                {
+                    await call.Arg<Func<string, Task>>()("1 row(s)");
+                    return ServiceResult<int>.Ok(1);
+                });
+            var audit = Substitute.For<IAuditService>();
 
-            IActionResult result = await Create(service).Export(new NumberFlagQueryParameters(), CancellationToken.None);
+            IActionResult result = await Create(service, exporter, audit).Export(query, CancellationToken.None);
 
-            var file = Assert.IsType<FileContentResult>(result);
-            Assert.StartsWith("text/csv", file.ContentType);
-            Assert.EndsWith(".csv", file.FileDownloadName);
-            await service.Received(1).ExportCsvAsync(Arg.Any<NumberFlagQueryParameters>(), 12, Arg.Any<CancellationToken>());
+            Assert.IsType<EmptyResult>(result);
+            Assert.True(query.IncludeCleared);
+            await audit.Received(1).LogAsync(12, ReadAudit.ExportNumberFlags, "NumberFlag", null, Arg.Any<CancellationToken>(), "1 row(s)");
         }
 
         [Fact]
         public async Task A_failed_export_keeps_its_status_code()
         {
             var service = Substitute.For<INumberFlagService>();
-            service.ExportCsvAsync(Arg.Any<NumberFlagQueryParameters>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-                .Returns(ServiceResult<string>.Fail("Could not reach SIDH.", 502));
+            service.PlanExportAsync(Arg.Any<NumberFlagQueryParameters>(), Arg.Any<CancellationToken>())
+                .Returns(ServiceResult<ExportPlan>.Fail("Could not reach SIDH.", 502));
 
             IActionResult result = await Create(service).Export(new NumberFlagQueryParameters(), CancellationToken.None);
 

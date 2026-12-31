@@ -54,6 +54,8 @@ namespace SIDH_Api.Tests
         [Theory]
         [InlineData(typeof(CampaignSkipsController))]
         [InlineData(typeof(NumberFlagsController))]
+        [InlineData(typeof(CandidatesController))]
+        [InlineData(typeof(FormResponsesController))]
         public void Downloading_a_list_needs_the_download_right(Type controller)
         {
             var policies = controller.GetMethods()

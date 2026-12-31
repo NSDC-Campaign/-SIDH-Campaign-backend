@@ -1,6 +1,7 @@
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Campaigns;
 using SIDH_Api.DTOs.Common;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Interfaces
 {
@@ -25,9 +26,9 @@ namespace SIDH_Api.Interfaces
         Task<ServiceResult<PagedResult<CampaignSkipRow>>> GetPageAsync(
             int campaignId, CampaignSkipQueryParameters query, CancellationToken cancellationToken = default);
 
-        /// <summary>The list as CSV (opens in Excel), at most <c>MaxExportRows</c> rows.</summary>
-        Task<ServiceResult<string>> ExportCsvAsync(
-            int campaignId, string? reason, int userId, CancellationToken cancellationToken = default);
+        /// <summary>The list with the same filters, ready to be written as an Excel file (paging is ignored).</summary>
+        Task<ServiceResult<ExportPlan>> PlanExportAsync(
+            int campaignId, CampaignSkipQueryParameters query, CancellationToken cancellationToken = default);
 
         /// <summary>Skipped candidates still not reached, by reason, across these campaigns, optionally only these states (for the analytics page).</summary>
         Task<CampaignSkipSummary> CountByReasonAsync(

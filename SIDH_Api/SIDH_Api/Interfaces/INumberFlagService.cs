@@ -1,6 +1,7 @@
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Common;
 using SIDH_Api.DTOs.NumberFlags;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Interfaces
 {
@@ -23,8 +24,8 @@ namespace SIDH_Api.Interfaces
 
         Task<ServiceResult<PagedResult<NumberFlagResponse>>> ListAsync(NumberFlagQueryParameters query, CancellationToken cancellationToken = default);
 
-        /// <summary>The active flags matching the query (not paged), as CSV for sending to SIDH. Reference IDs and states only.</summary>
-        Task<ServiceResult<string>> ExportCsvAsync(NumberFlagQueryParameters query, int userId, CancellationToken cancellationToken = default);
+        /// <summary>The flags matching the same filters (not paged), ready to be written as an Excel file for SIDH. Reference IDs and states only.</summary>
+        Task<ServiceResult<ExportPlan>> PlanExportAsync(NumberFlagQueryParameters query, CancellationToken cancellationToken = default);
 
         Task<ServiceResult<string>> ClearAsync(long numberFlagId, ClearNumberFlagRequest request, int userId, CancellationToken cancellationToken = default);
     }

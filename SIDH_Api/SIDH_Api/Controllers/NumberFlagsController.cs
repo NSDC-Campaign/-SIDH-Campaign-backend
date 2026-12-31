@@ -1,11 +1,11 @@
 using System.Security.Claims;
-using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.NumberFlags;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Controllers
 {
@@ -20,29 +20,35 @@ namespace SIDH_Api.Controllers
     public class NumberFlagsController : ControllerBase
     {
         private readonly INumberFlagService _flags;
+        private readonly IAuditService _audit;
+        private readonly IListExporter _exporter;
 
-        public NumberFlagsController(INumberFlagService flags)
+        public NumberFlagsController(INumberFlagService flags, IAuditService audit, IListExporter exporter)
         {
             _flags = flags;
+            _audit = audit;
+            _exporter = exporter;
         }
 
         [HttpGet]
         public async Task<IActionResult> List([FromQuery] NumberFlagQueryParameters query, CancellationToken cancellationToken) =>
             ToActionResult(await _flags.ListAsync(query, cancellationToken));
 
+        /// <summary>The list, with the same filters, as an Excel file.</summary>
         [HttpGet("export")]
         [Authorize(Policy = AccessPolicies.DataExport)]
         public async Task<IActionResult> Export([FromQuery] NumberFlagQueryParameters query, CancellationToken cancellationToken)
         {
-            ServiceResult<string> result = await _flags.ExportCsvAsync(query, GetUserId(), cancellationToken);
-            if (!result.Success || result.Data is null)
+            ServiceResult<ExportPlan> plan = await _flags.PlanExportAsync(query, cancellationToken);
+            if (!plan.Success || plan.Data is null)
             {
-                return ToActionResult(result);
+                return ToActionResult(plan);
             }
 
-            // A BOM so spreadsheet programs read the file as UTF-8.
-            byte[] bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(result.Data)).ToArray();
-            return File(bytes, "text/csv; charset=utf-8", $"numbers-to-fix-{DateTime.UtcNow:yyyyMMdd}.csv");
+            ServiceResult<int> sent = await _exporter.SendAsync(plan.Data, Response,
+                what => _audit.LogAsync(ReadAudit.UserIdOf(User), ReadAudit.ExportNumberFlags, "NumberFlag", null, CancellationToken.None, what),
+                cancellationToken);
+            return sent.Success ? new EmptyResult() : ToActionResult(sent);
         }
 
         [HttpPost("{id:long}/clear")]

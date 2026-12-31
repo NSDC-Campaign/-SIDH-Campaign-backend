@@ -1,11 +1,10 @@
-using System.Security.Claims;
-using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SIDH_Api.DTOs;
 using SIDH_Api.DTOs.Campaigns;
 using SIDH_Api.Helpers;
 using SIDH_Api.Interfaces;
+using SIDH_Api.Services.Exports;
 
 namespace SIDH_Api.Controllers
 {
@@ -20,11 +19,13 @@ namespace SIDH_Api.Controllers
     {
         private readonly ICampaignSkipService _skips;
         private readonly IAuditService _audit;
+        private readonly IListExporter _exporter;
 
-        public CampaignSkipsController(ICampaignSkipService skips, IAuditService audit)
+        public CampaignSkipsController(ICampaignSkipService skips, IAuditService audit, IListExporter exporter)
         {
             _skips = skips;
             _audit = audit;
+            _exporter = exporter;
         }
 
         /// <summary>How many were skipped, by reason (counts only).</summary>
@@ -46,26 +47,20 @@ namespace SIDH_Api.Controllers
             return ToActionResult(result);
         }
 
-        /// <summary>The list as a CSV file that opens in Excel.</summary>
+        /// <summary>The list, with the same filters, as an Excel file.</summary>
         [HttpGet("export")]
         [Authorize(Policy = AccessPolicies.DataExport)]
-        public async Task<IActionResult> Export(int campaignId, [FromQuery] string? reason, CancellationToken cancellationToken)
+        public async Task<IActionResult> Export(int campaignId, [FromQuery] CampaignSkipQueryParameters query, CancellationToken cancellationToken)
         {
-            ServiceResult<string> result = await _skips.ExportCsvAsync(campaignId, reason, GetUserId(), cancellationToken);
-            if (!result.Success || result.Data is null)
+            ServiceResult<ExportPlan> plan = await _skips.PlanExportAsync(campaignId, query, cancellationToken);
+            if (!plan.Success || plan.Data is null)
             {
-                return ToActionResult(result);
+                return ToActionResult(plan);
             }
 
-            // A BOM so spreadsheet programs read the file as UTF-8.
-            byte[] bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(result.Data)).ToArray();
-            return File(bytes, "text/csv; charset=utf-8", $"campaign-{campaignId}-skipped-{DateTime.UtcNow:yyyyMMdd}.csv");
-        }
-
-        private int GetUserId()
-        {
-            string? value = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
-            return int.TryParse(value, out int userId) ? userId : 0;
+            ServiceResult<int> sent = await _exporter.SendAsync(plan.Data, Response,
+                what => ReadAudit.RecordAsync(_audit, User, ReadAudit.ExportSkippedCandidates, "Campaign", campaignId, what), cancellationToken);
+            return sent.Success ? new EmptyResult() : ToActionResult(sent);
         }
 
         private IActionResult ToActionResult<T>(ServiceResult<T> result) =>

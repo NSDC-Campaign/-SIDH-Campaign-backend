@@ -52,7 +52,7 @@ e-mail addresses.
 | `Reporting` | Dashboards, statistics, logs, reports, campaign lists and details, form responses, how often one person was contacted, and campaign analytics | every read on the controllers above, all of `/api/dashboard` and form responses, `/api/contact-history` and `/api/analytics` |
 | `DataProtection` | The retention purge, erasure of one person's records, legal holds, the deletion log, a person's consent history, and looking up and correcting a person's submitted answers | all of `/api/retention`, `/api/consent` and `/api/corrections` (reads and changes) |
 | `UserManagement` | The Users page | all of `/api/users` |
-| `DataExport` | Downloading a list as a file (on top of `Reporting`) | `/api/campaigns/{id}/skipped/export`, `/api/number-flags/export` |
+| `DataExport` | Downloading a list as an Excel file (on top of `Reporting`); each download is audited with its row count | `/api/forms/{id}/responses/export`, `/api/campaigns/{id}/skipped/export`, `/api/number-flags/export`, `/api/candidates/export` |
 
 **`DataProtection` is different: it is closed by default.** Every other policy lets any signed-in user through until a role list is set. `DataProtection` deletes data, so with no list configured **only the Super Admin** may use it. To give it to a named role (for example a data-protection officer) set `Authorization__Roles__DataProtection`; the Super Admin always keeps access. The purge itself is separately switched off (`Retention__Enabled`) until the Client approves the periods (`Docs/Compliance/SIDH-PRIV-02`).
 
